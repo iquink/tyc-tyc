@@ -34,14 +34,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tyctyc.hardware.HardwareProfile
 import dev.tyctyc.hardware.HardwareProfileLoader
+import dev.tyctyc.ime.FieldDuplicateState
+import dev.tyctyc.ime.FieldDuplicateSync
 import dev.tyctyc.ime.ImeSettingsStore
 import dev.tyctyc.ime.KeyEventLogBuffer
 import dev.tyctyc.ime.Utf16TextUtils
@@ -62,7 +66,7 @@ fun SandboxScreen(
     val settings by ImeSettingsStore.settings.collectAsState()
     val keyEvents by KeyEventLogBuffer.entries.collectAsState()
 
-    var normalText by remember { mutableStateOf("") }
+    var normalField by remember { mutableStateOf(TextFieldValue("")) }
     var passwordText by remember { mutableStateOf("") }
     var passwordFocused by remember { mutableStateOf(false) }
 
@@ -122,8 +126,8 @@ fun SandboxScreen(
             // 2. Test input fields
             SectionCard(title = "2. Тестовые поля") {
                 OutlinedTextField(
-                    value = normalText,
-                    onValueChange = { normalText = it },
+                    value = normalField,
+                    onValueChange = { normalField = it },
                     label = { Text("Обычное поле (ЙЦУКЕН / Nordic / US)") },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -207,6 +211,59 @@ fun SandboxScreen(
                         .background(Color(0xFF121417))
                         .padding(top = 6.dp),
                 ) {
+                    val simDuplicateState = if (sensitiveNow) {
+                        FieldDuplicateState.EMPTY
+                    } else {
+                        val comp = normalField.composition
+                        FieldDuplicateSync.buildFromFullText(
+                            fullText = normalField.text,
+                            rawSelStart = normalField.selection.start,
+                            rawSelEnd = normalField.selection.end,
+                            composingStart = comp?.start ?: -1,
+                            composingEnd = comp?.end ?: -1,
+                            isSensitive = false,
+                        )
+                    }
+
+                    fun insertIntoNormalField(chunk: String) {
+                        val t = normalField.text
+                        val s = normalField.selection.min.coerceIn(0, t.length)
+                        val e = normalField.selection.max.coerceIn(0, t.length)
+                        val updated = t.substring(0, s) + chunk + t.substring(e)
+                        val caret = s + chunk.length
+                        normalField = TextFieldValue(updated, TextRange(caret))
+                    }
+
+                    fun backspaceNormalField() {
+                        val t = normalField.text
+                        val s = normalField.selection.min.coerceIn(0, t.length)
+                        val e = normalField.selection.max.coerceIn(0, t.length)
+                        if (s != e) {
+                            normalField = TextFieldValue(t.substring(0, s) + t.substring(e), TextRange(s))
+                        } else if (s > 0) {
+                            val del = Utf16TextUtils.backwardDeleteCodeUnits(t.substring(0, s))
+                            val newPos = (s - del).coerceAtLeast(0)
+                            normalField = TextFieldValue(t.substring(0, newPos) + t.substring(s), TextRange(newPos))
+                        }
+                    }
+
+                    fun moveNormalCaret(forward: Boolean) {
+                        if (sensitiveNow) return
+                        val t = normalField.text
+                        val s = normalField.selection.min.coerceIn(0, t.length)
+                        val e = normalField.selection.max.coerceIn(0, t.length)
+                        val target = if (s != e) {
+                            if (forward) e else s
+                        } else if (forward) {
+                            val step = FieldDuplicateSync.forwardStepCodeUnits(t.substring(e))
+                            (e + step).coerceAtMost(t.length)
+                        } else {
+                            val step = FieldDuplicateSync.backwardStepCodeUnits(t.substring(0, s))
+                            (s - step).coerceAtLeast(0)
+                        }
+                        normalField = normalField.copy(selection = TextRange(target))
+                    }
+
                     KeyboardView(
                         layoutId = settings.activeLayout,
                         shifted = simShifted,
@@ -215,14 +272,17 @@ fun SandboxScreen(
                         splitEnabled = settings.landscapeSplitEnabled,
                         fieldDuplicateEnabled = settings.fieldDuplicateEnabled,
                         isSensitiveInput = sensitiveNow,
-                        fieldPreviewText = if (sensitiveNow) "" else normalText,
+                        fieldPreviewText = simDuplicateState.text,
+                        fieldDuplicateState = simDuplicateState,
                         splitGapFraction = settings.splitGapFraction,
                         touchFeel = TouchFeelConfig.DEFAULT,
+                        onMoveCursorLeft = { moveNormalCaret(forward = false) },
+                        onMoveCursorRight = { moveNormalCaret(forward = true) },
                         onKeyAction = { action ->
                             when (action) {
                                 is KeyAction.Character -> {
                                     val out = action.output(simShifted)
-                                    if (passwordFocused) passwordText += out else normalText += out
+                                    if (passwordFocused) passwordText += out else insertIntoNormalField(out)
                                     if (simShifted && !simSymbols) simShifted = false
                                 }
 
@@ -234,19 +294,16 @@ fun SandboxScreen(
                                             passwordText = passwordText.dropLast(del.coerceAtMost(passwordText.length))
                                         }
                                     } else {
-                                        val del = Utf16TextUtils.backwardDeleteCodeUnits(normalText)
-                                        if (normalText.isNotEmpty()) {
-                                            normalText = normalText.dropLast(del.coerceAtMost(normalText.length))
-                                        }
+                                        backspaceNormalField()
                                     }
                                 }
 
                                 KeyAction.Enter -> {
-                                    if (!passwordFocused) normalText += "\n"
+                                    if (!passwordFocused) insertIntoNormalField("\n")
                                 }
 
                                 KeyAction.Space -> {
-                                    if (passwordFocused) passwordText += " " else normalText += " "
+                                    if (passwordFocused) passwordText += " " else insertIntoNormalField(" ")
                                 }
 
                                 KeyAction.SwitchLayout -> {

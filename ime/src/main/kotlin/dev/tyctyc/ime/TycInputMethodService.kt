@@ -70,7 +70,11 @@ class TycInputMethodService :
     private var shifted by mutableStateOf(false)
     private var symbolsActive by mutableStateOf(false)
     private var isSensitiveInput by mutableStateOf(false)
-    private var fieldPreviewText by mutableStateOf("")
+    private var fieldDuplicateState by mutableStateOf(FieldDuplicateState.EMPTY)
+    private var trackedSelStart: Int = -1
+    private var trackedSelEnd: Int = -1
+    private var trackedCandidatesStart: Int = -1
+    private var trackedCandidatesEnd: Int = -1
     private var isLandscape by mutableStateOf(false)
     private var portraitBottomNavInsetPx by mutableIntStateOf(0)
     private var liveNavBarBottomInsetPx: Int = 0
@@ -118,11 +122,14 @@ class TycInputMethodService :
                     splitEnabled = settings.landscapeSplitEnabled,
                     fieldDuplicateEnabled = settings.fieldDuplicateEnabled,
                     isSensitiveInput = sensitiveNow,
-                    fieldPreviewText = if (sensitiveNow) "" else fieldPreviewText,
+                    fieldPreviewText = if (sensitiveNow) "" else fieldDuplicateState.text,
+                    fieldDuplicateState = if (sensitiveNow) FieldDuplicateState.EMPTY else fieldDuplicateState,
                     splitGapFraction = settings.splitGapFraction,
                     bottomNavInsetPx = portraitBottomNavInsetPx,
                     touchFeel = touchFeelConfig,
                     onKeyAction = ::handleSoftKeyAction,
+                    onMoveCursorLeft = { moveCursorByDirection(forward = false) },
+                    onMoveCursorRight = { moveCursorByDirection(forward = true) },
                     onInsetsBoundsChanged = { bounds ->
                         latestInsetsBounds = bounds
                         refreshPortraitBottomNavInset()
@@ -155,9 +162,13 @@ class TycInputMethodService :
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         syncHardwareProfileIfChanged()
+        trackedSelStart = attribute?.initialSelStart ?: -1
+        trackedSelEnd = attribute?.initialSelEnd ?: -1
+        trackedCandidatesStart = -1
+        trackedCandidatesEnd = -1
         updateSensitivity(attribute)
         if (isSensitiveInput) {
-            fieldPreviewText = ""
+            fieldDuplicateState = FieldDuplicateState.EMPTY
         }
     }
 
@@ -178,14 +189,18 @@ class TycInputMethodService :
         super.onFinishInputView(finishingInput)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        fieldPreviewText = ""
+        fieldDuplicateState = FieldDuplicateState.EMPTY
     }
 
     override fun onFinishInput() {
         super.onFinishInput()
         inputConnectionQueue.clearPending()
         hardwareKeyMapper.resetTracking()
-        fieldPreviewText = ""
+        fieldDuplicateState = FieldDuplicateState.EMPTY
+        trackedSelStart = -1
+        trackedSelEnd = -1
+        trackedCandidatesStart = -1
+        trackedCandidatesEnd = -1
         isSensitiveInput = false
     }
 
@@ -205,6 +220,16 @@ class TycInputMethodService :
             candidatesStart,
             candidatesEnd,
         )
+        trackedSelStart = newSelStart
+        trackedSelEnd = newSelEnd
+        trackedCandidatesStart = candidatesStart
+        trackedCandidatesEnd = candidatesEnd
+
+        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
+        if (sensitiveNow) {
+            fieldDuplicateState = FieldDuplicateState.EMPTY
+            return
+        }
         refreshFieldPreviewBestEffort()
     }
 
@@ -423,25 +448,115 @@ class TycInputMethodService :
             hostFlagSecureActive = settings.hostFlagSecureActive,
         )
         if (isSensitiveInput) {
-            fieldPreviewText = ""
+            fieldDuplicateState = FieldDuplicateState.EMPTY
         }
+    }
+
+    /**
+     * Moves the target editor caret left or right through the existing [inputConnectionQueue]
+     * without modifying [InputConnectionQueue] itself.
+     * Uses UTF-16-safe `setSelection` when selection offsets are known, falling back to
+     * `KEYCODE_DPAD_LEFT` / `KEYCODE_DPAD_RIGHT`.
+     */
+    private fun moveCursorByDirection(forward: Boolean) {
+        val settings = ImeSettingsStore.settings.value
+        val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
+        if (sensitiveNow) return
+
+        inputConnectionQueue.enqueue { ic ->
+            ic.finishComposingText()
+            val rawIc = currentInputConnection
+            val movedBySelection = if (rawIc != null && trackedSelStart >= 0 && trackedSelEnd >= 0) {
+                val selStart = minOf(trackedSelStart, trackedSelEnd)
+                val selEnd = maxOf(trackedSelStart, trackedSelEnd)
+                val target: Int? = if (selStart != selEnd) {
+                    if (forward) selEnd else selStart
+                } else if (forward) {
+                    val after = ic.getTextAfterCursor(2, 0)
+                    if (after == null) {
+                        null
+                    } else {
+                        selEnd + FieldDuplicateSync.forwardStepCodeUnits(after)
+                    }
+                } else {
+                    val before = ic.getTextBeforeCursor(2, 0)
+                    if (before == null) {
+                        null
+                    } else {
+                        (selStart - FieldDuplicateSync.backwardStepCodeUnits(before)).coerceAtLeast(0)
+                    }
+                }
+
+                if (target != null) {
+                    rawIc.setSelection(target, target)
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+
+            if (!movedBySelection) {
+                val dpadCode = if (forward) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+                sendDownUpKeyEvents(dpadCode)
+            }
+        }
+        refreshFieldPreviewBestEffort()
     }
 
     private fun refreshFieldPreviewBestEffort() {
         val settings = ImeSettingsStore.settings.value
         val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
         if (sensitiveNow || !isLandscape || !settings.landscapeSplitEnabled || !settings.fieldDuplicateEnabled) {
-            fieldPreviewText = ""
+            fieldDuplicateState = FieldDuplicateState.EMPTY
             return
         }
-        inputConnectionQueue.readFieldPreviewBestEffort(
-            maxCodeUnits = 120,
-            isSensitive = false,
-        ) { preview ->
-            if (!isSensitiveInput && !ImeSettingsStore.settings.value.hostFlagSecureActive) {
-                fieldPreviewText = preview.orEmpty()
+
+        val selStartSnapshot = trackedSelStart
+        val selEndSnapshot = trackedSelEnd
+        val compStartSnapshot = trackedCandidatesStart
+        val compEndSnapshot = trackedCandidatesEnd
+
+        inputConnectionQueue.enqueue { ic ->
+            if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) {
+                fieldDuplicateState = FieldDuplicateState.EMPTY
+                return@enqueue
+            }
+
+            val nextState = try {
+                val before = ic.getTextBeforeCursor(FieldDuplicateSync.DEFAULT_BEFORE_CHARS, 0)
+                val selected = ic.getSelectedText(0)
+                val after = ic.getTextAfterCursor(FieldDuplicateSync.DEFAULT_AFTER_CHARS, 0)
+
+                if (before != null || selected != null || after != null) {
+                    FieldDuplicateSync.buildFromSurrounding(
+                        before = before,
+                        selected = selected,
+                        after = after,
+                        rawSelStart = selStartSnapshot,
+                        composingStart = compStartSnapshot,
+                        composingEnd = compEndSnapshot,
+                        isSensitive = false,
+                    )
+                } else {
+                    val extracted = ic.getExtractedTextText().orEmpty()
+                    FieldDuplicateSync.buildFromFullText(
+                        fullText = extracted,
+                        rawSelStart = selStartSnapshot,
+                        rawSelEnd = selEndSnapshot,
+                        composingStart = compStartSnapshot,
+                        composingEnd = compEndSnapshot,
+                        isSensitive = false,
+                    )
+                }
+            } catch (_: Throwable) {
+                FieldDuplicateState.EMPTY
+            }
+
+            fieldDuplicateState = if (!isSensitiveInput && !ImeSettingsStore.settings.value.hostFlagSecureActive) {
+                nextState
             } else {
-                fieldPreviewText = ""
+                FieldDuplicateState.EMPTY
             }
         }
     }

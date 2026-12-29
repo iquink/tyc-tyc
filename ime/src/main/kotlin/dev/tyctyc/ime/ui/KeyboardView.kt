@@ -10,6 +10,7 @@ import android.os.VibratorManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,9 +19,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -38,11 +44,15 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.tyctyc.ime.FieldDuplicateState
 import dev.tyctyc.ime.KeyboardInsetsBounds
 import dev.tyctyc.layouts.KeyAction
 import dev.tyctyc.layouts.KeyRow
@@ -64,6 +74,9 @@ private val KeyBgActiveShift = Color(0xFF4C7EFF)
 private val KeyTextColor = Color(0xFFF2F4F7)
 private val DuplicateBarBg = Color(0xFF22262B)
 private val DuplicateTextColor = Color(0xFFE3E7ED)
+private val DuplicateSelectionBg = Color(0x554C7EFF)
+private val DuplicateComposingBadgeBg = Color(0xFF39465E)
+private val DuplicateCaretColor = Color(0xFF669DF6)
 
 /**
  * Reusable MVP-0 Compose keyboard used by both [dev.tyctyc.ime.TycInputMethodService]
@@ -79,17 +92,29 @@ fun KeyboardView(
     fieldDuplicateEnabled: Boolean,
     isSensitiveInput: Boolean,
     fieldPreviewText: String,
+    fieldDuplicateState: FieldDuplicateState? = null,
     splitGapFraction: Float = 0.24f,
     bottomNavInsetPx: Int = 0,
     touchFeel: TouchFeelConfig = TouchFeelConfig.DEFAULT,
     onKeyAction: (KeyAction) -> Unit,
+    onMoveCursorLeft: () -> Unit = {},
+    onMoveCursorRight: () -> Unit = {},
     onInsetsBoundsChanged: (KeyboardInsetsBounds) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val layout: KeyboardLayout = remember(layoutId) { LayoutsRegistry.get(layoutId) }
     val showSplit = isLandscape && splitEnabled
-    // Hard security rule (AGENTS.md): never render duplicate/preview bar on passwords or FLAG_SECURE.
+    // Hard security rule (AGENTS.md): never render duplicate/preview bar or cursor on passwords or FLAG_SECURE.
     val showDuplicateBar = showSplit && fieldDuplicateEnabled && !isSensitiveInput
+    val resolvedDuplicateState = if (isSensitiveInput) {
+        FieldDuplicateState.EMPTY
+    } else {
+        fieldDuplicateState ?: FieldDuplicateState(
+            text = fieldPreviewText,
+            selectionStart = fieldPreviewText.length,
+            selectionEnd = fieldPreviewText.length,
+        )
+    }
     val effectiveBottomNavInsetPx = if (!showSplit && !isLandscape) {
         bottomNavInsetPx.coerceAtLeast(0)
     } else {
@@ -140,7 +165,10 @@ fun KeyboardView(
         if (showDuplicateBar) {
             FieldDuplicateBar(
                 layoutId = layoutId,
-                previewText = fieldPreviewText,
+                state = resolvedDuplicateState,
+                touchFeel = touchFeel,
+                onMoveCursorLeft = onMoveCursorLeft,
+                onMoveCursorRight = onMoveCursorRight,
                 modifier = Modifier
                     .fillMaxWidth()
                     .onGloballyPositioned { coords ->
@@ -244,15 +272,68 @@ fun KeyboardView(
 @Composable
 private fun FieldDuplicateBar(
     layoutId: LayoutId,
-    previewText: String,
+    state: FieldDuplicateState,
+    touchFeel: TouchFeelConfig,
+    onMoveCursorLeft: () -> Unit,
+    onMoveCursorRight: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val scrollState = rememberScrollState()
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var caretVisible by remember { mutableStateOf(true) }
+
+    // Keep caret immediately visible after every text/cursor update, then blink steadily.
+    LaunchedEffect(state.text, state.selectionStart, state.selectionEnd) {
+        caretVisible = true
+        while (true) {
+            delay(530L)
+            caretVisible = !caretVisible
+        }
+    }
+
+    // Keep the caret scrolled into view horizontally inside the read-only preview bar.
+    LaunchedEffect(state.text, state.caretIndex, textLayoutResult) {
+        val layout = textLayoutResult ?: return@LaunchedEffect
+        val safeIdx = state.caretIndex.coerceIn(0, state.text.length)
+        val cursorX = layout.getCursorRect(safeIdx).left.toInt()
+        val targetScroll = (cursorX - 120).coerceAtLeast(0).coerceAtMost(scrollState.maxValue)
+        scrollState.scrollTo(targetScroll)
+    }
+
+    val annotatedPreview = remember(
+        state.text,
+        state.selectionStart,
+        state.selectionEnd,
+        state.hasComposing,
+        state.composingStart,
+        state.composingEnd,
+    ) {
+        buildAnnotatedString {
+            append(state.text)
+            if (state.hasSelectionRange) {
+                addStyle(
+                    style = SpanStyle(background = DuplicateSelectionBg),
+                    start = state.normalizedSelectionStart,
+                    end = state.normalizedSelectionEnd,
+                )
+            }
+            val compRange = state.validComposingRange
+            if (compRange != null) {
+                addStyle(
+                    style = SpanStyle(textDecoration = TextDecoration.Underline),
+                    start = compRange.first,
+                    end = compRange.last + 1,
+                )
+            }
+        }
+    }
+
     Row(
         modifier = modifier
             .background(DuplicateBarBg)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = layoutId.shortLabel,
@@ -260,13 +341,161 @@ private fun FieldDuplicateBar(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
         )
+
+        if (state.hasComposing) {
+            Text(
+                text = "CMP",
+                color = DuplicateTextColor,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(DuplicateComposingBadgeBg)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(scrollState)
+                .padding(vertical = 2.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                text = annotatedPreview,
+                color = DuplicateTextColor,
+                fontSize = 13.sp,
+                maxLines = 1,
+                softWrap = false,
+                onTextLayout = { textLayoutResult = it },
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .drawWithContent {
+                        drawContent()
+                        if (caretVisible) {
+                            val layout = textLayoutResult
+                            val strokePx = 2.dp.toPx()
+                            val caretX: Float
+                            val caretTop: Float
+                            val caretBottom: Float
+                            if (layout != null) {
+                                val safeIdx = state.caretIndex.coerceIn(0, state.text.length)
+                                val rect = layout.getCursorRect(safeIdx)
+                                caretX = rect.left.coerceIn(strokePx / 2f, size.width.coerceAtLeast(strokePx))
+                                caretTop = rect.top + 1.dp.toPx()
+                                caretBottom = (rect.bottom - 1.dp.toPx()).coerceAtLeast(caretTop + 4.dp.toPx())
+                            } else {
+                                caretX = strokePx / 2f
+                                caretTop = 1.dp.toPx()
+                                caretBottom = (size.height - 1.dp.toPx()).coerceAtLeast(caretTop + 4.dp.toPx())
+                            }
+                            drawLine(
+                                color = DuplicateCaretColor,
+                                start = Offset(caretX, caretTop),
+                                end = Offset(caretX, caretBottom),
+                                strokeWidth = strokePx,
+                            )
+                        }
+                    },
+            )
+        }
+
+        CursorNavButton(
+            label = "←",
+            touchFeel = touchFeel,
+            onStep = onMoveCursorLeft,
+        )
+        CursorNavButton(
+            label = "→",
+            touchFeel = touchFeel,
+            onStep = onMoveCursorRight,
+        )
+    }
+}
+
+@Composable
+private fun CursorNavButton(
+    label: String,
+    touchFeel: TouchFeelConfig,
+    onStep: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val currentOnStep by rememberUpdatedState(onStep)
+    val currentTouchFeel by rememberUpdatedState(touchFeel)
+
+    var pressed by remember(label) { mutableStateOf(false) }
+    val lastTriggerMs = remember(label) { LongArray(1) { -1L } }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .width(34.dp)
+            .height(26.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (pressed) KeyBgPressed else KeyBgAction)
+            .pointerInput(label) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downPos = down.position
+                    val tf = currentTouchFeel
+                    val hitSlopPx = with(density) { tf.hitSlopDp.dp.toPx() }
+                    var cancelled = false
+                    var repeated = false
+                    pressed = true
+
+                    val repeatJob: Job = scope.launch {
+                        delay(tf.repeatInitialDelayMs)
+                        while (!cancelled) {
+                            repeated = true
+                            performKeyHaptic(context, tf)
+                            currentOnStep()
+                            delay(tf.repeatIntervalMs)
+                        }
+                    }
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val dxDp = with(density) { (change.position.x - downPos.x).toDp().value }
+                            val dyDp = with(density) { (change.position.y - downPos.y).toDp().value }
+                            val outOfHitBox = change.position.x < -hitSlopPx ||
+                                change.position.y < -hitSlopPx ||
+                                change.position.x > size.width + hitSlopPx ||
+                                change.position.y > size.height + hitSlopPx
+                            if (tf.isCancelledByDrift(dxDp, dyDp) || outOfHitBox) {
+                                cancelled = true
+                                pressed = false
+                                repeatJob.cancel()
+                            }
+                        }
+                    } finally {
+                        repeatJob.cancel()
+                        pressed = false
+                    }
+
+                    if (!cancelled && !repeated) {
+                        val now = SystemClock.uptimeMillis()
+                        if (!tf.isWithinDebounceWindow(lastTriggerMs[0], now)) {
+                            lastTriggerMs[0] = now
+                            performKeyHaptic(context, tf)
+                            currentOnStep()
+                        }
+                    }
+                }
+            },
+    ) {
         Text(
-            text = previewText.ifEmpty { "…" },
-            color = DuplicateTextColor,
-            fontSize = 13.sp,
+            text = label,
+            color = KeyTextColor,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
         )
     }
 }
