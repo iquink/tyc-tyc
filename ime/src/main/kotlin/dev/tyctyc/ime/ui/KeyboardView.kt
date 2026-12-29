@@ -1,0 +1,420 @@
+package dev.tyctyc.ime.ui
+
+import android.content.Context
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.tyctyc.ime.KeyboardInsetsBounds
+import dev.tyctyc.layouts.KeyAction
+import dev.tyctyc.layouts.KeyRow
+import dev.tyctyc.layouts.KeySpec
+import dev.tyctyc.layouts.KeyboardLayout
+import dev.tyctyc.layouts.LayoutId
+import dev.tyctyc.layouts.LayoutsRegistry
+import dev.tyctyc.layouts.SplitKeyRow
+import dev.tyctyc.layouts.TouchFeelConfig
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val KeyboardBg = Color(0xFF1A1C1E)
+private val KeyBgNormal = Color(0xFF2D3136)
+private val KeyBgAction = Color(0xFF3B4046)
+private val KeyBgPressed = Color(0xFF56616E)
+private val KeyBgActiveShift = Color(0xFF4C7EFF)
+private val KeyTextColor = Color(0xFFF2F4F7)
+private val DuplicateBarBg = Color(0xFF22262B)
+private val DuplicateTextColor = Color(0xFFE3E7ED)
+
+/**
+ * Reusable MVP-0 Compose keyboard used by both [dev.tyctyc.ime.TycInputMethodService]
+ * and the `:app` sandbox landscape preview.
+ */
+@Composable
+fun KeyboardView(
+    layoutId: LayoutId,
+    shifted: Boolean,
+    symbolsActive: Boolean,
+    isLandscape: Boolean,
+    splitEnabled: Boolean,
+    fieldDuplicateEnabled: Boolean,
+    isSensitiveInput: Boolean,
+    fieldPreviewText: String,
+    splitGapFraction: Float = 0.24f,
+    touchFeel: TouchFeelConfig = TouchFeelConfig.DEFAULT,
+    onKeyAction: (KeyAction) -> Unit,
+    onInsetsBoundsChanged: (KeyboardInsetsBounds) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val layout: KeyboardLayout = remember(layoutId) { LayoutsRegistry.get(layoutId) }
+    val showSplit = isLandscape && splitEnabled
+    // Hard security rule (AGENTS.md): never render duplicate/preview bar on passwords or FLAG_SECURE.
+    val showDuplicateBar = showSplit && fieldDuplicateEnabled && !isSensitiveInput
+
+    var leftHalfRect by remember { mutableStateOf<Rect?>(null) }
+    var rightHalfRect by remember { mutableStateOf<Rect?>(null) }
+    var duplicateRect by remember { mutableStateOf<Rect?>(null) }
+    var contentTopPx by remember { mutableStateOf(0) }
+
+    fun publishBounds() {
+        onInsetsBoundsChanged(
+            KeyboardInsetsBounds(
+                contentTopPx = contentTopPx,
+                isSplitMode = showSplit,
+                leftHalfRect = leftHalfRect,
+                rightHalfRect = rightHalfRect,
+                duplicateBarRect = if (showDuplicateBar) duplicateRect else null,
+            )
+        )
+    }
+
+    val keyHeight = if (isLandscape) 42.dp else 48.dp
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(if (showSplit) Color.Transparent else KeyboardBg)
+            .onGloballyPositioned { coords ->
+                contentTopPx = coords.boundsInWindow().top.toInt().coerceAtLeast(0)
+                publishBounds()
+            },
+    ) {
+        if (showDuplicateBar) {
+            FieldDuplicateBar(
+                layoutId = layoutId,
+                previewText = fieldPreviewText,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        duplicateRect = coords.toAndroidRect()
+                        publishBounds()
+                    },
+            )
+        }
+
+        if (showSplit) {
+            val clampedGap = splitGapFraction.coerceIn(0.10f, 0.45f)
+            val halfWeight = (1f - clampedGap) / 2f
+            val splitRows: List<SplitKeyRow> = remember(layout, symbolsActive) {
+                layout.splitRows(symbolsActive)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                SplitKeyboardHalf(
+                    rows = splitRows.map { it.left },
+                    layoutId = layoutId,
+                    shifted = shifted,
+                    symbolsActive = symbolsActive,
+                    keyHeight = keyHeight,
+                    touchFeel = touchFeel,
+                    onKeyAction = onKeyAction,
+                    modifier = Modifier
+                        .weight(halfWeight)
+                        .clip(RoundedCornerShape(topEnd = 12.dp))
+                        .background(KeyboardBg)
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .onGloballyPositioned { coords ->
+                            leftHalfRect = coords.toAndroidRect()
+                            publishBounds()
+                        },
+                )
+
+                Spacer(modifier = Modifier.weight(clampedGap))
+
+                SplitKeyboardHalf(
+                    rows = splitRows.map { it.right },
+                    layoutId = layoutId,
+                    shifted = shifted,
+                    symbolsActive = symbolsActive,
+                    keyHeight = keyHeight,
+                    touchFeel = touchFeel,
+                    onKeyAction = onKeyAction,
+                    modifier = Modifier
+                        .weight(halfWeight)
+                        .clip(RoundedCornerShape(topStart = 12.dp))
+                        .background(KeyboardBg)
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .onGloballyPositioned { coords ->
+                            rightHalfRect = coords.toAndroidRect()
+                            publishBounds()
+                        },
+                )
+            }
+        } else {
+            val activeRows: List<KeyRow> = remember(layout, symbolsActive) {
+                layout.activeRows(symbolsActive)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(KeyboardBg)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                activeRows.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        row.keys.forEach { keySpec ->
+                            KeyCapButton(
+                                keySpec = keySpec,
+                                layoutId = layoutId,
+                                shifted = shifted,
+                                symbolsActive = symbolsActive,
+                                keyHeight = keyHeight,
+                                touchFeel = touchFeel,
+                                onKeyAction = onKeyAction,
+                                modifier = Modifier.weight(keySpec.weight),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldDuplicateBar(
+    layoutId: LayoutId,
+    previewText: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .background(DuplicateBarBg)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = layoutId.shortLabel,
+            color = KeyBgActiveShift,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = previewText.ifEmpty { "…" },
+            color = DuplicateTextColor,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun SplitKeyboardHalf(
+    rows: List<List<KeySpec>>,
+    layoutId: LayoutId,
+    shifted: Boolean,
+    symbolsActive: Boolean,
+    keyHeight: Dp,
+    touchFeel: TouchFeelConfig,
+    onKeyAction: (KeyAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        rows.forEach { rowKeys ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                rowKeys.forEach { keySpec ->
+                    KeyCapButton(
+                        keySpec = keySpec,
+                        layoutId = layoutId,
+                        shifted = shifted,
+                        symbolsActive = symbolsActive,
+                        keyHeight = keyHeight,
+                        touchFeel = touchFeel,
+                        onKeyAction = onKeyAction,
+                        modifier = Modifier.weight(keySpec.weight),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyCapButton(
+    keySpec: KeySpec,
+    layoutId: LayoutId,
+    shifted: Boolean,
+    symbolsActive: Boolean,
+    keyHeight: Dp,
+    touchFeel: TouchFeelConfig,
+    onKeyAction: (KeyAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val currentOnAction by rememberUpdatedState(onKeyAction)
+    val currentTouchFeel by rememberUpdatedState(touchFeel)
+
+    var pressed by remember(keySpec.id) { mutableStateOf(false) }
+    val lastTriggerMs = remember(keySpec.id) { LongArray(1) { -1L } }
+
+    val isActionKey = keySpec.action !is KeyAction.Character && keySpec.action != KeyAction.Space
+    val bgColor = when {
+        pressed -> KeyBgPressed
+        keySpec.action == KeyAction.Shift && shifted -> KeyBgActiveShift
+        isActionKey -> KeyBgAction
+        else -> KeyBgNormal
+    }
+
+    val visualInset = (touchFeel.hitSlopDp / 3f).coerceAtMost(3f).dp
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(keyHeight)
+            .pointerInput(keySpec.id, keySpec.action) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downPos = down.position
+                    val tf = currentTouchFeel
+                    val hitSlopPx = with(density) { tf.hitSlopDp.dp.toPx() }
+                    var cancelled = false
+                    var repeated = false
+                    pressed = true
+
+                    val repeatJob: Job? = if (keySpec.action == KeyAction.Backspace) {
+                        scope.launch {
+                            delay(tf.repeatInitialDelayMs)
+                            while (!cancelled) {
+                                repeated = true
+                                performKeyHaptic(context, tf)
+                                currentOnAction(KeyAction.Backspace)
+                                delay(tf.repeatIntervalMs)
+                            }
+                        }
+                    } else {
+                        null
+                    }
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                break
+                            }
+                            val dxDp = with(density) { (change.position.x - downPos.x).toDp().value }
+                            val dyDp = with(density) { (change.position.y - downPos.y).toDp().value }
+                            val outOfHitBox = change.position.x < -hitSlopPx ||
+                                change.position.y < -hitSlopPx ||
+                                change.position.x > size.width + hitSlopPx ||
+                                change.position.y > size.height + hitSlopPx
+
+                            if (tf.isCancelledByDrift(dxDp, dyDp) || outOfHitBox) {
+                                cancelled = true
+                                pressed = false
+                                repeatJob?.cancel()
+                            }
+                        }
+                    } finally {
+                        repeatJob?.cancel()
+                        pressed = false
+                    }
+
+                    if (!cancelled && !repeated) {
+                        val now = SystemClock.uptimeMillis()
+                        if (!tf.isWithinDebounceWindow(lastTriggerMs[0], now)) {
+                            lastTriggerMs[0] = now
+                            performKeyHaptic(context, tf)
+                            currentOnAction(keySpec.action)
+                        }
+                    }
+                }
+            }
+            .padding(visualInset)
+            .clip(RoundedCornerShape(7.dp))
+            .background(bgColor),
+    ) {
+        Text(
+            text = keySpec.displayLabel(shifted = shifted, symbolsActive = symbolsActive, layoutId = layoutId),
+            color = KeyTextColor,
+            fontSize = if (isActionKey) 13.sp else 17.sp,
+            fontWeight = if (isActionKey) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}
+
+private fun LayoutCoordinates.toAndroidRect(): Rect {
+    val b = boundsInWindow()
+    return Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())
+}
+
+private fun performKeyHaptic(context: Context, config: TouchFeelConfig) {
+    if (!config.hapticEnabled || config.hapticDurationMs <= 0L) return
+    try {
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator?.hasVibrator() == true) {
+            val amplitude = if (config.hapticAmplitude == TouchFeelConfig.DEFAULT_AMPLITUDE) {
+                VibrationEffect.DEFAULT_AMPLITUDE
+            } else {
+                config.hapticAmplitude
+            }
+            vibrator.vibrate(VibrationEffect.createOneShot(config.hapticDurationMs, amplitude))
+        }
+    } catch (_: Throwable) {
+        // Ignore missing VIBRATE permission or emulator without vibrator.
+    }
+}

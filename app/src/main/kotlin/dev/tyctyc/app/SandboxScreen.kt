@@ -1,0 +1,420 @@
+package dev.tyctyc.app
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.tyctyc.hardware.HardwareProfile
+import dev.tyctyc.hardware.HardwareProfileLoader
+import dev.tyctyc.ime.ImeSettingsStore
+import dev.tyctyc.ime.KeyEventLogBuffer
+import dev.tyctyc.ime.Utf16TextUtils
+import dev.tyctyc.ime.ui.KeyboardView
+import dev.tyctyc.layouts.KeyAction
+import dev.tyctyc.layouts.TouchFeelConfig
+
+@Composable
+fun SandboxScreen(
+    imeEnabled: Boolean,
+    imeSelected: Boolean,
+    onRefreshImeStatus: () -> Unit,
+    onOpenImeSettings: () -> Unit,
+    onShowImePicker: () -> Unit,
+    onToggleFlagSecure: (Boolean) -> Unit,
+    onPasswordFocusChanged: (Boolean) -> Unit,
+) {
+    val settings by ImeSettingsStore.settings.collectAsState()
+    val keyEvents by KeyEventLogBuffer.entries.collectAsState()
+
+    var normalText by remember { mutableStateOf("") }
+    var passwordText by remember { mutableStateOf("") }
+    var passwordFocused by remember { mutableStateOf(false) }
+
+    // Landscape simulator state
+    var simulateLandscape by remember { mutableStateOf(true) }
+    var simShifted by remember { mutableStateOf(false) }
+    var simSymbols by remember { mutableStateOf(false) }
+
+    // Hardware profile JSON editor state
+    var profileDraft by remember(settings.hardwareProfileJson) {
+        mutableStateOf(settings.hardwareProfileJson)
+    }
+    var profileStatus by remember { mutableStateOf("Активен валидный профиль (default)") }
+
+    val sensitiveNow = passwordFocused || settings.hostFlagSecureActive
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "tyc-tyc — Песочница IME (MVP-0)",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+
+            // 1. IME Activation Card
+            SectionCard(title = "1. Активация IME") {
+                Text(
+                    text = "Включена в системе: ${if (imeEnabled) "ДА" else "НЕТ"}   •   Выбрана по умолчанию: ${if (imeSelected) "ДА" else "НЕТ"}",
+                    fontSize = 13.sp,
+                    color = if (imeEnabled && imeSelected) Color(0xFF7CE38B) else Color(0xFFFFC266),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(onClick = onOpenImeSettings, modifier = Modifier.weight(1f)) {
+                        Text("Настройки IME")
+                    }
+                    Button(onClick = onShowImePicker, modifier = Modifier.weight(1f)) {
+                        Text("Выбрать IME")
+                    }
+                }
+                OutlinedButton(onClick = onRefreshImeStatus, modifier = Modifier.fillMaxWidth()) {
+                    Text("Обновить статус")
+                }
+            }
+
+            // 2. Test input fields
+            SectionCard(title = "2. Тестовые поля") {
+                OutlinedTextField(
+                    value = normalText,
+                    onValueChange = { normalText = it },
+                    label = { Text("Обычное поле (ЙЦУКЕН / Nordic / US)") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { state ->
+                            if (state.isFocused) {
+                                passwordFocused = false
+                                onPasswordFocusChanged(false)
+                            }
+                        },
+                )
+                OutlinedTextField(
+                    value = passwordText,
+                    onValueChange = { passwordText = it },
+                    label = { Text("Пароль (дубликат и логи жёстко отключены)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { state ->
+                            passwordFocused = state.isFocused
+                            onPasswordFocusChanged(state.isFocused)
+                        },
+                )
+                if (sensitiveNow) {
+                    Text(
+                        text = "SECURE MODE: дубликат поля и запись KeyEvent жёстко отключены",
+                        color = Color(0xFFFF7B72),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            // 3. Settings & Landscape Simulation
+            SectionCard(title = "3. Режимы и симуляция Landscape") {
+                ToggleRow(
+                    label = "Симулировать Landscape (превью ниже)",
+                    checked = simulateLandscape,
+                    onCheckedChange = { simulateLandscape = it },
+                )
+                ToggleRow(
+                    label = "Ландшафтный сплит (2 половины по краям)",
+                    checked = settings.landscapeSplitEnabled,
+                    onCheckedChange = { enabled ->
+                        ImeSettingsStore.update { it.copy(landscapeSplitEnabled = enabled) }
+                    },
+                )
+                ToggleRow(
+                    label = "Полоса дубликата поля (best-effort)",
+                    checked = settings.fieldDuplicateEnabled,
+                    onCheckedChange = { enabled ->
+                        ImeSettingsStore.update { it.copy(fieldDuplicateEnabled = enabled) }
+                    },
+                )
+                ToggleRow(
+                    label = "Автоскрытие при внешней клавиатуре",
+                    checked = settings.autoHideOnHardwareKeyboard,
+                    onCheckedChange = { enabled ->
+                        ImeSettingsStore.update { it.copy(autoHideOnHardwareKeyboard = enabled) }
+                    },
+                )
+                ToggleRow(
+                    label = "FLAG_SECURE на окне песочницы",
+                    checked = settings.hostFlagSecureActive,
+                    onCheckedChange = onToggleFlagSecure,
+                )
+
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Предпросмотр клавиатуры (${if (simulateLandscape) "Landscape" else "Portrait"}, раскладка ${settings.activeLayout.shortLabel}):",
+                    fontSize = 12.sp,
+                    color = Color(0xFFAEB6C2),
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, Color(0xFF394048), RoundedCornerShape(10.dp))
+                        .background(Color(0xFF121417))
+                        .padding(top = 6.dp),
+                ) {
+                    KeyboardView(
+                        layoutId = settings.activeLayout,
+                        shifted = simShifted,
+                        symbolsActive = simSymbols,
+                        isLandscape = simulateLandscape,
+                        splitEnabled = settings.landscapeSplitEnabled,
+                        fieldDuplicateEnabled = settings.fieldDuplicateEnabled,
+                        isSensitiveInput = sensitiveNow,
+                        fieldPreviewText = if (sensitiveNow) "" else normalText,
+                        splitGapFraction = settings.splitGapFraction,
+                        touchFeel = TouchFeelConfig.DEFAULT,
+                        onKeyAction = { action ->
+                            when (action) {
+                                is KeyAction.Character -> {
+                                    val out = action.output(simShifted)
+                                    if (passwordFocused) passwordText += out else normalText += out
+                                    if (simShifted && !simSymbols) simShifted = false
+                                }
+
+                                KeyAction.Shift -> simShifted = !simShifted
+                                KeyAction.Backspace -> {
+                                    if (passwordFocused) {
+                                        val del = Utf16TextUtils.backwardDeleteCodeUnits(passwordText)
+                                        if (passwordText.isNotEmpty()) {
+                                            passwordText = passwordText.dropLast(del.coerceAtMost(passwordText.length))
+                                        }
+                                    } else {
+                                        val del = Utf16TextUtils.backwardDeleteCodeUnits(normalText)
+                                        if (normalText.isNotEmpty()) {
+                                            normalText = normalText.dropLast(del.coerceAtMost(normalText.length))
+                                        }
+                                    }
+                                }
+
+                                KeyAction.Enter -> {
+                                    if (!passwordFocused) normalText += "\n"
+                                }
+
+                                KeyAction.Space -> {
+                                    if (passwordFocused) passwordText += " " else normalText += " "
+                                }
+
+                                KeyAction.SwitchLayout -> {
+                                    ImeSettingsStore.update { it.copy(activeLayout = it.activeLayout.next()) }
+                                    simShifted = false
+                                }
+
+                                KeyAction.ToggleSymbols -> {
+                                    simSymbols = !simSymbols
+                                    simShifted = false
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+
+            // 4. Hardware JSON Profile Tester
+            SectionCard(title = "4. JSON-профиль аппаратной клавиатуры") {
+                Text(
+                    text = profileStatus,
+                    fontSize = 12.sp,
+                    color = if (profileStatus.startsWith("FALLBACK")) Color(0xFFFFA657) else Color(0xFF7CE38B),
+                )
+                OutlinedTextField(
+                    value = profileDraft,
+                    onValueChange = { profileDraft = it },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    minLines = 4,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            val result = HardwareProfileLoader.parseAndValidate(profileDraft)
+                            ImeSettingsStore.update { it.copy(hardwareProfileJson = profileDraft) }
+                            profileStatus = if (result.usedFallback) {
+                                "FALLBACK на DEFAULT: ${result.errors.joinToString("; ")}"
+                            } else {
+                                "OK: применён профиль '${result.profile.name}' (${result.profile.switchBindings.size} биндингов)"
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Применить")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            profileDraft = "{ \"enabledLayouts\": [\"broken_layout\" "
+                            val result = HardwareProfileLoader.parseAndValidate(profileDraft)
+                            ImeSettingsStore.update { it.copy(hardwareProfileJson = profileDraft) }
+                            profileStatus = "FALLBACK на DEFAULT: ${result.errors.joinToString("; ")}"
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Битый JSON")
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val defaultJson = HardwareProfileLoader.toJson(HardwareProfile.DEFAULT)
+                        profileDraft = defaultJson
+                        ImeSettingsStore.update { it.copy(hardwareProfileJson = defaultJson) }
+                        profileStatus = "OK: сброшено на DEFAULT"
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Сбросить на дефолт")
+                }
+            }
+
+            // 5. Recent KeyEvents viewer (reduces adb logcat usage)
+            SectionCard(title = "5. Последние KeyEvent (${keyEvents.size})") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (sensitiveNow) {
+                            "Запись приостановлена (пароль / FLAG_SECURE)"
+                        } else {
+                            "Живой лог аппаратных событий (IME + Activity)"
+                        },
+                        fontSize = 12.sp,
+                        color = if (sensitiveNow) Color(0xFFFF7B72) else Color(0xFFAEB6C2),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = { KeyEventLogBuffer.clear() }) {
+                        Text("Очистить")
+                    }
+                }
+
+                if (keyEvents.isEmpty()) {
+                    Text(
+                        text = "Событий пока нет. Подключите физическую клавиатуру или нажмите аппаратную клавишу.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF8B949E),
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF101316))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        keyEvents.take(20).forEach { ev ->
+                            Text(
+                                text = "[${ev.source}] ${ev.action} ${ev.keyName}(${ev.rawKeyCode}) mod=${ev.modifiersSummary} -> ${ev.outcome}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = Color(0xFFD0D7DE),
+                            )
+                            HorizontalDivider(color = Color(0xFF21262D))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1B1F24))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        content()
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
