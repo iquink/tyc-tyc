@@ -1,0 +1,196 @@
+package dev.tyctyc.ime
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class SelectionActionHelperTest {
+
+    @Test
+    fun `resolveSelectedText prefers FieldDuplicateState slice and falls back to InputConnection`() {
+        val rocket = String(Character.toChars(0x1F680))
+        val state = FieldDuplicateState(
+            text = "Привет ${rocket} мир",
+            selectionStart = 7,
+            selectionEnd = 9,
+        )
+
+        assertEquals(
+            rocket,
+            SelectionActionHelper.resolveSelectedText(state, fallbackSelectedText = "ignored", isSensitive = false),
+        )
+
+        // When preview state has no selection range, falls back to InputConnection.getSelectedText
+        assertEquals(
+            "fallback",
+            SelectionActionHelper.resolveSelectedText(
+                state = FieldDuplicateState.EMPTY,
+                fallbackSelectedText = "fallback",
+                isSensitive = false,
+            ),
+        )
+
+        // Collapsed with no fallback -> null
+        assertNull(
+            SelectionActionHelper.resolveSelectedText(
+                state = FieldDuplicateState(text = "abc", selectionStart = 1, selectionEnd = 1),
+                fallbackSelectedText = null,
+                isSensitive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `performCopy writes UTF-16 selected text and blocks all access when sensitive`() {
+        val rocket = String(Character.toChars(0x1F680))
+        val tube = String(Character.toChars(0x1F9EA))
+        val state = FieldDuplicateState(
+            text = "Åäö ${rocket}${tube} ok",
+            selectionStart = 4,
+            selectionEnd = 8,
+        )
+
+        var copiedText: String? = null
+        val ok = SelectionActionHelper.performCopy(
+            state = state,
+            isSensitive = false,
+            writeToClipboard = {
+                copiedText = it
+                true
+            },
+        )
+        assertTrue(ok)
+        assertEquals("${rocket}${tube}", copiedText)
+
+        // Sensitive mode: MUST NOT call fallback reader or clipboard writer
+        var fallbackCalled = false
+        var clipboardCalled = false
+        val denied = SelectionActionHelper.performCopy(
+            state = state,
+            isSensitive = true,
+            readFallbackSelected = {
+                fallbackCalled = true
+                "secret"
+            },
+            writeToClipboard = {
+                clipboardCalled = true
+                true
+            },
+        )
+        assertFalse(denied)
+        assertFalse(fallbackCalled)
+        assertFalse(clipboardCalled)
+    }
+
+    @Test
+    fun `performCut copies first then deletes, and never deletes if copy fails or text unavailable`() {
+        val state = FieldDuplicateState(
+            text = "Привет мир",
+            selectionStart = 7,
+            selectionEnd = 10,
+        )
+
+        val steps = mutableListOf<String>()
+        val cutOk = SelectionActionHelper.performCut(
+            state = state,
+            isSensitive = false,
+            writeToClipboard = { text ->
+                steps += "copy:$text"
+                true
+            },
+            deleteSelection = {
+                steps += "delete"
+            },
+        )
+        assertTrue(cutOk)
+        assertEquals(listOf("copy:мир", "delete"), steps)
+
+        // If clipboard write fails -> MUST NOT delete
+        var deleteCalledOnFailure = false
+        val cutFailed = SelectionActionHelper.performCut(
+            state = state,
+            isSensitive = false,
+            writeToClipboard = { false },
+            deleteSelection = { deleteCalledOnFailure = true },
+        )
+        assertFalse(cutFailed)
+        assertFalse(deleteCalledOnFailure)
+
+        // If clipboard throws -> MUST NOT delete
+        var deleteCalledOnThrow = false
+        val cutThrew = SelectionActionHelper.performCut(
+            state = state,
+            isSensitive = false,
+            writeToClipboard = { throw SecurityException("clipboard denied") },
+            deleteSelection = { deleteCalledOnThrow = true },
+        )
+        assertFalse(cutThrew)
+        assertFalse(deleteCalledOnThrow)
+
+        // If sensitive -> MUST NOT copy or delete
+        var clipboardTouched = false
+        var deleteCalledSensitive = false
+        val cutSensitive = SelectionActionHelper.performCut(
+            state = state,
+            isSensitive = true,
+            writeToClipboard = {
+                clipboardTouched = true
+                true
+            },
+            deleteSelection = { deleteCalledSensitive = true },
+        )
+        assertFalse(cutSensitive)
+        assertFalse(clipboardTouched)
+        assertFalse(deleteCalledSensitive)
+    }
+
+    @Test
+    fun `performDelete requires active selection and non-sensitive input`() {
+        val selected = FieldDuplicateState(text = "abcdef", selectionStart = 1, selectionEnd = 4)
+        val collapsed = FieldDuplicateState(text = "abcdef", selectionStart = 2, selectionEnd = 2)
+
+        var deletedCount = 0
+        assertFalse(
+            SelectionActionHelper.performDelete(
+                state = collapsed,
+                hasTrackedSelectionRange = false,
+                isSensitive = false,
+                deleteSelection = { deletedCount++ },
+            ),
+        )
+        assertFalse(
+            SelectionActionHelper.performDelete(
+                state = selected,
+                hasTrackedSelectionRange = true,
+                isSensitive = true,
+                deleteSelection = { deletedCount++ },
+            ),
+        )
+        assertEquals(0, deletedCount)
+
+        assertTrue(
+            SelectionActionHelper.performDelete(
+                state = selected,
+                hasTrackedSelectionRange = true,
+                isSensitive = false,
+                deleteSelection = { deletedCount++ },
+            ),
+        )
+        assertEquals(1, deletedCount)
+    }
+
+    @Test
+    fun `deleteSelectedRangeInText removes forward, backward, and UTF-16 surrogate ranges cleanly`() {
+        val rocket = String(Character.toChars(0x1F680))
+        val text = "a${rocket}bå" // a(0..1), rocket(1..3), b(3..4), å(4..5)
+
+        // Forward selection of rocket (1..3)
+        assertEquals("abå" to 1, SelectionActionHelper.deleteSelectedRangeInText(text, 1, 3))
+        // Backward selection of rocket + b (4..1)
+        assertEquals("aå" to 1, SelectionActionHelper.deleteSelectedRangeInText(text, 4, 1))
+        // Mid-surrogate raw offsets snap cleanly to full surrogate pair
+        assertEquals("abå" to 1, SelectionActionHelper.deleteSelectedRangeInText(text, 2, 2))
+    }
+}

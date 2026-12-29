@@ -80,6 +80,7 @@ private val DuplicateBarScrubBg = Color(0xFF273447)
 private val DuplicateTextColor = Color(0xFFE3E7ED)
 private val DuplicateSelectionBg = Color(0x664C7EFF)
 private val DuplicateSelectionBadgeBg = Color(0xFF2E4A7D)
+private val DuplicateActionDestructiveBg = Color(0xFF5A2E33)
 private val DuplicateComposingBadgeBg = Color(0xFF39465E)
 private val DuplicateCaretColor = Color(0xFF669DF6)
 private val DuplicateAnchorColor = Color(0x998AB4F8)
@@ -114,6 +115,9 @@ fun KeyboardView(
     },
     onScrubStateChanged: (Boolean) -> Unit = {},
     onToggleSelectionMode: () -> Unit = {},
+    onCopySelection: () -> Unit = {},
+    onCutSelection: () -> Unit = {},
+    onDeleteSelection: () -> Unit = {},
     onInsetsBoundsChanged: (KeyboardInsetsBounds) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -181,6 +185,7 @@ fun KeyboardView(
             FieldDuplicateBar(
                 layoutId = layoutId,
                 state = resolvedDuplicateState,
+                isSensitiveInput = isSensitiveInput,
                 selectionModeActive = selectionModeActive || shifted,
                 selectionToggleLit = selectionModeActive,
                 touchFeel = touchFeel,
@@ -189,6 +194,9 @@ fun KeyboardView(
                 onScrubCursorSteps = onScrubCursorSteps,
                 onScrubStateChanged = onScrubStateChanged,
                 onToggleSelectionMode = onToggleSelectionMode,
+                onCopySelection = onCopySelection,
+                onCutSelection = onCutSelection,
+                onDeleteSelection = onDeleteSelection,
                 modifier = Modifier
                     .fillMaxWidth()
                     .onGloballyPositioned { coords ->
@@ -293,6 +301,7 @@ fun KeyboardView(
 private fun FieldDuplicateBar(
     layoutId: LayoutId,
     state: FieldDuplicateState,
+    isSensitiveInput: Boolean,
     selectionModeActive: Boolean,
     selectionToggleLit: Boolean,
     touchFeel: TouchFeelConfig,
@@ -301,6 +310,9 @@ private fun FieldDuplicateBar(
     onScrubCursorSteps: (Int) -> Unit,
     onScrubStateChanged: (Boolean) -> Unit,
     onToggleSelectionMode: () -> Unit,
+    onCopySelection: () -> Unit,
+    onCutSelection: () -> Unit,
+    onDeleteSelection: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -364,9 +376,9 @@ private fun FieldDuplicateBar(
     Row(
         modifier = modifier
             .background(if (isScrubbing) DuplicateBarScrubBg else DuplicateBarBg)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             text = layoutId.shortLabel,
@@ -552,6 +564,30 @@ private fun FieldDuplicateBar(
             )
         }
 
+        if (state.hasSelectionRange && !isSensitiveInput) {
+            DuplicateActionButton(
+                label = "COPY",
+                width = 36.dp,
+                baseBg = KeyBgAction,
+                touchFeel = touchFeel,
+                onClick = onCopySelection,
+            )
+            DuplicateActionButton(
+                label = "CUT",
+                width = 30.dp,
+                baseBg = KeyBgAction,
+                touchFeel = touchFeel,
+                onClick = onCutSelection,
+            )
+            DuplicateActionButton(
+                label = "DEL",
+                width = 30.dp,
+                baseBg = DuplicateActionDestructiveBg,
+                touchFeel = touchFeel,
+                onClick = onDeleteSelection,
+            )
+        }
+
         SelectionModeToggleButton(
             active = selectionToggleLit,
             touchFeel = touchFeel,
@@ -566,6 +602,80 @@ private fun FieldDuplicateBar(
             label = "→",
             touchFeel = touchFeel,
             onStep = onMoveCursorRight,
+        )
+    }
+}
+
+@Composable
+private fun DuplicateActionButton(
+    label: String,
+    width: Dp,
+    baseBg: Color,
+    touchFeel: TouchFeelConfig,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentTouchFeel by rememberUpdatedState(touchFeel)
+
+    var pressed by remember(label) { mutableStateOf(false) }
+    val lastTriggerMs = remember(label) { LongArray(1) { -1L } }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .width(width)
+            .height(26.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (pressed) KeyBgPressed else baseBg)
+            .pointerInput(label) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downPos = down.position
+                    val tf = currentTouchFeel
+                    val hitSlopPx = with(density) { tf.hitSlopDp.dp.toPx() }
+                    var cancelled = false
+                    pressed = true
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val dxDp = with(density) { (change.position.x - downPos.x).toDp().value }
+                            val dyDp = with(density) { (change.position.y - downPos.y).toDp().value }
+                            val outOfHitBox = change.position.x < -hitSlopPx ||
+                                change.position.y < -hitSlopPx ||
+                                change.position.x > size.width + hitSlopPx ||
+                                change.position.y > size.height + hitSlopPx
+                            if (tf.isCancelledByDrift(dxDp, dyDp) || outOfHitBox) {
+                                cancelled = true
+                                pressed = false
+                            }
+                        }
+                    } finally {
+                        pressed = false
+                    }
+
+                    if (!cancelled) {
+                        val now = SystemClock.uptimeMillis()
+                        if (!tf.isWithinDebounceWindow(lastTriggerMs[0], now)) {
+                            lastTriggerMs[0] = now
+                            performKeyHaptic(context, tf)
+                            currentOnClick()
+                        }
+                    }
+                }
+            },
+    ) {
+        Text(
+            text = label,
+            color = KeyTextColor,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
         )
     }
 }

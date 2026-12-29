@@ -62,6 +62,16 @@ data class FieldDuplicateState(
     val hasSelectionRange: Boolean
         get() = normalizedSelectionStart < normalizedSelectionEnd
 
+    /**
+     * UTF-16-aligned selected slice inside [text], or empty string when caret is collapsed.
+     */
+    val selectedText: String
+        get() = if (hasSelectionRange) {
+            text.substring(normalizedSelectionStart, normalizedSelectionEnd)
+        } else {
+            ""
+        }
+
     val selectedCodePointCount: Int
         get() = if (hasSelectionRange) {
             Character.codePointCount(text, normalizedSelectionStart, normalizedSelectionEnd)

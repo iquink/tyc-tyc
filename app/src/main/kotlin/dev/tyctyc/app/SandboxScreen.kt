@@ -1,5 +1,8 @@
 package dev.tyctyc.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +53,7 @@ import dev.tyctyc.ime.FieldDuplicateState
 import dev.tyctyc.ime.FieldDuplicateSync
 import dev.tyctyc.ime.ImeSettingsStore
 import dev.tyctyc.ime.KeyEventLogBuffer
+import dev.tyctyc.ime.SelectionActionHelper
 import dev.tyctyc.ime.Utf16TextUtils
 import dev.tyctyc.ime.ui.KeyboardView
 import dev.tyctyc.layouts.KeyAction
@@ -66,6 +71,7 @@ fun SandboxScreen(
 ) {
     val settings by ImeSettingsStore.settings.collectAsState()
     val keyEvents by KeyEventLogBuffer.entries.collectAsState()
+    val context = LocalContext.current
 
     var normalField by remember { mutableStateOf(TextFieldValue("")) }
     var passwordText by remember { mutableStateOf("") }
@@ -76,6 +82,7 @@ fun SandboxScreen(
     var simShifted by remember { mutableStateOf(false) }
     var simSymbols by remember { mutableStateOf(false) }
     var simSelectionMode by remember { mutableStateOf(false) }
+    var simSelectionActionStatus by remember { mutableStateOf<String?>(null) }
 
     // Hardware profile JSON editor state
     var profileDraft by remember(settings.hardwareProfileJson) {
@@ -236,6 +243,14 @@ fun SandboxScreen(
                     fontSize = 12.sp,
                     color = Color(0xFFAEB6C2),
                 )
+                val actionStatus = simSelectionActionStatus
+                if (!sensitiveNow && actionStatus != null) {
+                    Text(
+                        text = actionStatus,
+                        fontSize = 11.sp,
+                        color = Color(0xFF7CE38B),
+                    )
+                }
 
                 Box(
                     modifier = Modifier
@@ -302,6 +317,28 @@ fun SandboxScreen(
                         }
                     }
 
+                    fun writeSimClipboard(text: String): Boolean {
+                        if (sensitiveNow || text.isEmpty()) return false
+                        return try {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                ?: return false
+                            cm.setPrimaryClip(ClipData.newPlainText("tyc-tyc-sandbox", text))
+                            true
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+
+                    fun deleteSimSelectionRange() {
+                        val (updatedText, newCaret) = SelectionActionHelper.deleteSelectedRangeInText(
+                            text = normalField.text,
+                            selectionStart = normalField.selection.start,
+                            selectionEnd = normalField.selection.end,
+                        )
+                        normalField = TextFieldValue(updatedText, TextRange(newCaret))
+                        simSelectionMode = false
+                    }
+
                     KeyboardView(
                         layoutId = settings.activeLayout,
                         shifted = simShifted,
@@ -321,6 +358,42 @@ fun SandboxScreen(
                         onToggleSelectionMode = {
                             if (!sensitiveNow) {
                                 simSelectionMode = !simSelectionMode
+                            }
+                        },
+                        onCopySelection = {
+                            val copiedCount = simDuplicateState.selectedCodePointCount
+                            val ok = SelectionActionHelper.performCopy(
+                                state = simDuplicateState,
+                                isSensitive = sensitiveNow,
+                                writeToClipboard = ::writeSimClipboard,
+                            )
+                            if (ok) {
+                                simSelectionActionStatus = "COPY: скопировано $copiedCount code points"
+                            }
+                        },
+                        onCutSelection = {
+                            val cutCount = simDuplicateState.selectedCodePointCount
+                            val ok = SelectionActionHelper.performCut(
+                                state = simDuplicateState,
+                                isSensitive = sensitiveNow,
+                                writeToClipboard = ::writeSimClipboard,
+                                deleteSelection = ::deleteSimSelectionRange,
+                            )
+                            if (ok) {
+                                simSelectionActionStatus = "CUT: вырезано $cutCount code points"
+                            }
+                        },
+                        onDeleteSelection = {
+                            val delCount = simDuplicateState.selectedCodePointCount
+                            val hasRange = normalField.selection.start != normalField.selection.end
+                            val ok = SelectionActionHelper.performDelete(
+                                state = simDuplicateState,
+                                hasTrackedSelectionRange = hasRange,
+                                isSensitive = sensitiveNow,
+                                deleteSelection = ::deleteSimSelectionRange,
+                            )
+                            if (ok) {
+                                simSelectionActionStatus = "DEL: удалено $delCount code points"
                             }
                         },
                         onKeyAction = { action ->

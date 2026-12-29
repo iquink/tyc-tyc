@@ -1,5 +1,7 @@
 package dev.tyctyc.ime
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
@@ -137,6 +139,9 @@ class TycInputMethodService :
                     onScrubCursorSteps = ::handleDuplicateNavigationSteps,
                     onScrubStateChanged = ::handleScrubStateChanged,
                     onToggleSelectionMode = ::toggleSelectionMode,
+                    onCopySelection = ::handleCopySelection,
+                    onCutSelection = ::handleCutSelection,
+                    onDeleteSelection = ::handleDeleteSelection,
                     onInsetsBoundsChanged = { bounds ->
                         latestInsetsBounds = bounds
                         refreshPortraitBottomNavInset()
@@ -504,6 +509,114 @@ class TycInputMethodService :
         } else {
             selectionModeActive = true
             selectionAnchor = if (trackedSelStart >= 0) trackedSelStart else null
+        }
+    }
+
+    private fun handleCopySelection() {
+        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
+        if (sensitiveNow) return
+        val stateSnapshot = fieldDuplicateState
+
+        inputConnectionQueue.enqueue { ic ->
+            if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
+            SelectionActionHelper.performCopy(
+                state = stateSnapshot,
+                isSensitive = false,
+                readFallbackSelected = { ic.getSelectedText(0) },
+                writeToClipboard = ::writeClipboardPlainText,
+            )
+        }
+    }
+
+    private fun handleCutSelection() {
+        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
+        if (sensitiveNow) return
+        val stateSnapshot = fieldDuplicateState
+
+        scrubEchoGuard.onBatchEnqueued()
+        inputConnectionQueue.enqueue { ic ->
+            try {
+                if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
+                val cutSucceeded = SelectionActionHelper.performCut(
+                    state = stateSnapshot,
+                    isSensitive = false,
+                    readFallbackSelected = { ic.getSelectedText(0) },
+                    writeToClipboard = ::writeClipboardPlainText,
+                    deleteSelection = { deleteSelectedRangeInternal(ic) },
+                )
+                if (cutSucceeded) {
+                    clearSelectionMode()
+                }
+            } finally {
+                scrubEchoGuard.onBatchCompleted()
+            }
+        }
+        refreshFieldPreviewBestEffort()
+    }
+
+    private fun handleDeleteSelection() {
+        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
+        if (sensitiveNow) return
+        val stateSnapshot = fieldDuplicateState
+        val hasTrackedRange = trackedSelStart >= 0 && trackedSelEnd >= 0 && trackedSelStart != trackedSelEnd
+
+        scrubEchoGuard.onBatchEnqueued()
+        inputConnectionQueue.enqueue { ic ->
+            try {
+                if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
+                val deleted = SelectionActionHelper.performDelete(
+                    state = stateSnapshot,
+                    hasTrackedSelectionRange = hasTrackedRange,
+                    isSensitive = false,
+                    deleteSelection = { deleteSelectedRangeInternal(ic) },
+                )
+                if (deleted) {
+                    clearSelectionMode()
+                }
+            } finally {
+                scrubEchoGuard.onBatchCompleted()
+            }
+        }
+        refreshFieldPreviewBestEffort()
+    }
+
+    private fun deleteSelectedRangeInternal(ic: InputConnectionPort) {
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            val collapsedPos = if (trackedSelStart >= 0 && trackedSelEnd >= 0) {
+                minOf(trackedSelStart, trackedSelEnd)
+            } else {
+                -1
+            }
+            if (!ic.commitText("", 1)) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            }
+            if (collapsedPos >= 0) {
+                trackedSelStart = collapsedPos
+                trackedSelEnd = collapsedPos
+                scrubEchoGuard.onTargetDispatched(collapsedPos, SystemClock.uptimeMillis())
+            } else {
+                scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis())
+            }
+        } finally {
+            ic.endBatchEdit()
+        }
+    }
+
+    /**
+     * Writes plain text to system ClipboardManager without logging any text content.
+     * Strictly blocked when sensitive input (password / FLAG_SECURE) is active.
+     */
+    private fun writeClipboardPlainText(text: String): Boolean {
+        if (text.isEmpty()) return false
+        if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return false
+        return try {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            clipboard.setPrimaryClip(ClipData.newPlainText("tyc-tyc", text))
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 
