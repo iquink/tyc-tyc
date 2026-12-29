@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -40,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tyctyc.ime.CursorScrubAccumulator
+import dev.tyctyc.ime.DuplicateTextMode
 import dev.tyctyc.ime.FieldDuplicateState
 import dev.tyctyc.ime.FieldDuplicateSync
 import dev.tyctyc.ime.KeyboardInsetsBounds
@@ -114,6 +115,8 @@ fun KeyboardView(
     selectionModeActive: Boolean = false,
     splitLayoutConfig: SplitLayoutConfig = SplitLayoutConfig.DEFAULT,
     duplicateFontSizeSp: Float = FieldDuplicateSync.DEFAULT_FONT_SIZE_SP,
+    duplicateTextMode: DuplicateTextMode = DuplicateTextMode.WINDOWED,
+    duplicateVisibleCharsLimit: Int = FieldDuplicateSync.DEFAULT_VISIBLE_CHARS_LIMIT,
     splitGapFraction: Float? = null,
     bottomNavInsetPx: Int = 0,
     touchFeel: TouchFeelConfig = TouchFeelConfig.DEFAULT,
@@ -139,11 +142,16 @@ fun KeyboardView(
     val resolvedDuplicateState = if (isSensitiveInput) {
         FieldDuplicateState.EMPTY
     } else {
-        fieldDuplicateState ?: FieldDuplicateState(
+        val baseState = fieldDuplicateState ?: FieldDuplicateState(
             text = fieldPreviewText,
             selectionStart = fieldPreviewText.length,
             selectionEnd = fieldPreviewText.length,
         )
+        if (duplicateTextMode == DuplicateTextMode.WINDOWED) {
+            FieldDuplicateSync.trimStateToVisibleLimit(baseState, duplicateVisibleCharsLimit)
+        } else {
+            baseState
+        }
     }
     val effectiveBottomNavInsetPx = if (!showSplit && !isLandscape) {
         bottomNavInsetPx.coerceAtLeast(0)
@@ -206,6 +214,8 @@ fun KeyboardView(
             isLandscape -> SplitLayoutConfig.BASE_LANDSCAPE_KEY_HEIGHT_DP.dp
             else -> 48.dp
         }
+        val fixedSplitHeight = splitGeometry.fixedSplitHeightDp.dp
+        val fixedTopBarHeight = splitGeometry.fixedTopDuplicateBarHeightDp.dp
 
         Column(modifier = Modifier.fillMaxWidth()) {
             if (showTopDuplicate) {
@@ -227,6 +237,8 @@ fun KeyboardView(
                     onDeleteSelection = onDeleteSelection,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(fixedTopBarHeight)
+                        .clipToBounds()
                         .onGloballyPositioned { coords ->
                             duplicateRect = coords.toAndroidRect()
                             publishBounds()
@@ -239,10 +251,13 @@ fun KeyboardView(
                     layout.splitRows(symbolsActive)
                 }
 
+                // Fixed deterministic height from SplitGeometry so long text or large font sizes
+                // NEVER expand the split container or center slot.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
+                        .height(fixedSplitHeight)
+                        .clipToBounds(),
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     SplitKeyboardHalf(
@@ -255,9 +270,13 @@ fun KeyboardView(
                         onKeyAction = onKeyAction,
                         modifier = Modifier
                             .weight(effectiveHalfFraction)
+                            .height(fixedSplitHeight)
                             .clip(RoundedCornerShape(topEnd = 12.dp))
                             .background(KeyboardBg)
-                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .padding(
+                                horizontal = 4.dp,
+                                vertical = SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP.dp,
+                            )
                             .onGloballyPositioned { coords ->
                                 leftHalfRect = coords.toAndroidRect()
                                 publishBounds()
@@ -268,7 +287,8 @@ fun KeyboardView(
                         Box(
                             modifier = Modifier
                                 .weight(effectiveGapFraction)
-                                .fillMaxHeight()
+                                .height(fixedSplitHeight)
+                                .clipToBounds()
                                 .padding(horizontal = 4.dp),
                         ) {
                             CenterFieldDuplicateSlot(
@@ -289,6 +309,7 @@ fun KeyboardView(
                                 onDeleteSelection = onDeleteSelection,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .clipToBounds()
                                     .onGloballyPositioned { coords ->
                                         duplicateRect = coords.toAndroidRect()
                                         publishBounds()
@@ -309,9 +330,13 @@ fun KeyboardView(
                         onKeyAction = onKeyAction,
                         modifier = Modifier
                             .weight(effectiveHalfFraction)
+                            .height(fixedSplitHeight)
                             .clip(RoundedCornerShape(topStart = 12.dp))
                             .background(KeyboardBg)
-                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .padding(
+                                horizontal = 4.dp,
+                                vertical = SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP.dp,
+                            )
                             .onGloballyPositioned { coords ->
                                 rightHalfRect = coords.toAndroidRect()
                                 publishBounds()
@@ -509,12 +534,13 @@ private fun CenterFieldDuplicateSlot(
             }
         }
 
-        // Vertically scrollable multi-line preview with horizontal cursor scrubbing
+        // Vertically scrollable multi-line preview with strict clipToBounds and horizontal scrubbing
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
+                .clipToBounds()
                 .background(if (isScrubbing) Color(0x22669DF6) else Color(0xFF171A1E))
                 .pointerInput(Unit) {
                     val stepPx = with(density) { DuplicateScrubStepDp.toPx() }
@@ -845,7 +871,9 @@ private fun FieldDuplicateBar(
         Box(
             modifier = Modifier
                 .weight(1f)
+                .fillMaxHeight()
                 .clip(RoundedCornerShape(6.dp))
+                .clipToBounds()
                 .then(
                     if (isScrubbing || selectionModeActive) {
                         Modifier

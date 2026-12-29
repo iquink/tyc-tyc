@@ -12,6 +12,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -120,6 +121,21 @@ class TycInputMethodService :
                 val settings by ImeSettingsStore.settings.collectAsState()
                 val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
 
+                // Keep real IME preview synced whenever duplicate/split settings change live.
+                LaunchedEffect(
+                    settings.duplicateTextMode,
+                    settings.duplicateVisibleCharsLimit,
+                    settings.duplicateWindowLimitChars,
+                    settings.duplicateFontSizeSp,
+                    settings.splitLayoutConfig,
+                    settings.fieldDuplicateEnabled,
+                    settings.landscapeSplitEnabled,
+                    settings.hostFlagSecureActive,
+                    isLandscape,
+                ) {
+                    refreshFieldPreviewBestEffort()
+                }
+
                 KeyboardView(
                     layoutId = settings.activeLayout,
                     shifted = shifted,
@@ -133,6 +149,8 @@ class TycInputMethodService :
                     selectionModeActive = !sensitiveNow && selectionModeActive,
                     splitLayoutConfig = settings.splitLayoutConfig,
                     duplicateFontSizeSp = settings.duplicateFontSizeSp,
+                    duplicateTextMode = settings.duplicateTextMode,
+                    duplicateVisibleCharsLimit = settings.duplicateVisibleCharsLimit,
                     bottomNavInsetPx = portraitBottomNavInsetPx,
                     touchFeel = touchFeelConfig,
                     onKeyAction = ::handleSoftKeyAction,

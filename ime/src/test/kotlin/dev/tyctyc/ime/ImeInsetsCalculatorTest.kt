@@ -1,5 +1,7 @@
 package dev.tyctyc.ime
 
+import dev.tyctyc.layouts.SplitDuplicatePlacement
+import dev.tyctyc.layouts.SplitLayoutConfig
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -157,5 +159,68 @@ class ImeInsetsCalculatorTest {
         assertEquals(TouchableMode.SPLIT_REGION, computed.touchableMode)
         assertEquals(true, computed.includeDuplicateInSplitRegion)
         assertNull(computed.portraitTouchableBottomPx)
+    }
+
+    @Test
+    fun `center duplicate slot height is invariant to fontSizeSp and text length and aligns with SPLIT_REGION`() {
+        val baseConfig = SplitLayoutConfig(
+            halfWidthScale = 0.78f,
+            heightScale = 1.10f,
+            duplicatePlacement = SplitDuplicatePlacement.CENTER_SLOT,
+        )
+        val geometry = baseConfig.computeGeometry(containerWidthDp = 840f)
+        val expectedFixedHeightDp = 42f * 1.10f * 4f + 5f * 3f + 6f * 2f
+        assertEquals(expectedFixedHeightDp, geometry.fixedSplitHeightDp, 0.001f)
+        assertEquals(42f, geometry.fixedTopDuplicateBarHeightDp, 0.001f)
+
+        // Changing fontSizeSp (11..22 sp) or loading short/long/20k text never changes split slot height
+        val fontSizes = listOf(11f, 13f, 18f, 22f)
+        val texts = listOf("", "short", "A".repeat(450), "B".repeat(2000), "C".repeat(25_000))
+        fontSizes.forEach { sp ->
+            texts.forEach { text ->
+                val settings = ImeSettings(
+                    splitHalfWidthScale = baseConfig.halfWidthScale,
+                    splitHeightScale = baseConfig.heightScale,
+                    splitDuplicatePlacement = baseConfig.duplicatePlacement,
+                    duplicateFontSizeSp = sp,
+                    duplicateTextMode = DuplicateTextMode.FULL_TEXT,
+                ).sanitized()
+                val preview = FieldDuplicateSync.buildForModeFromText(
+                    fullText = text,
+                    mode = settings.duplicateTextMode,
+                    windowLimitChars = settings.duplicateWindowLimitChars,
+                    visibleCharsLimit = settings.duplicateVisibleCharsLimit,
+                    rawSelStart = text.length,
+                    rawSelEnd = text.length,
+                )
+                val g = settings.splitLayoutConfig.computeGeometry(containerWidthDp = 840f)
+                assertEquals(expectedFixedHeightDp, g.fixedSplitHeightDp, 0.001f)
+                assertEquals(42f, g.fixedTopDuplicateBarHeightDp, 0.001f)
+                assertEquals(sp, settings.duplicateFontSizeSp, 0.0001f)
+                assertEquals(text.length.coerceAtMost(FieldDuplicateSync.FULL_TEXT_MAX_CHARS), preview.text.length)
+            }
+        }
+
+        // Center slot duplicate vertical bounds clamp strictly to the fixed split half bounds [splitTop, splitBottom]
+        assertEquals(
+            520 to 1080,
+            ImeInsetsCalculator.alignDuplicateVerticalBoundsForSplit(
+                duplicateTop = 410,    // oversized transient top
+                duplicateBottom = 1120, // oversized transient bottom
+                splitTop = 520,
+                splitBottom = 1080,
+            ),
+        )
+
+        // TOP_BAR duplicate placement above split halves preserves its own fixed top bar height
+        assertEquals(
+            420 to 520,
+            ImeInsetsCalculator.alignDuplicateVerticalBoundsForSplit(
+                duplicateTop = 420,
+                duplicateBottom = 520,
+                splitTop = 520,
+                splitBottom = 1080,
+            ),
+        )
     }
 }

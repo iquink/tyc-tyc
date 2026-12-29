@@ -543,6 +543,8 @@ fun SandboxScreen(
                         selectionModeActive = !sensitiveNow && simSelectionMode,
                         splitLayoutConfig = settings.splitLayoutConfig,
                         duplicateFontSizeSp = settings.duplicateFontSizeSp,
+                        duplicateTextMode = settings.duplicateTextMode,
+                        duplicateVisibleCharsLimit = settings.duplicateVisibleCharsLimit,
                         touchFeel = TouchFeelConfig.DEFAULT,
                         onMoveCursorLeft = { moveNormalCaretBySteps(-1) },
                         onMoveCursorRight = { moveNormalCaretBySteps(1) },

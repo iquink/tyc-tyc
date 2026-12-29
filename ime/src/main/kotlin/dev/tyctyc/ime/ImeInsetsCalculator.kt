@@ -139,6 +139,29 @@ object ImeInsetsCalculator {
         )
     }
 
+    /**
+     * Ensures a center-slot duplicate rectangle in split mode stays vertically aligned within
+     * the fixed height of the left/right split halves (so `touchableRegion` never spills above
+     * the fixed split slot even during transient layout frames).
+     * For TOP_BAR placement (`duplicateBottom <= splitTop`), preserves the top bar bounds as-is.
+     */
+    fun alignDuplicateVerticalBoundsForSplit(
+        duplicateTop: Int,
+        duplicateBottom: Int,
+        splitTop: Int,
+        splitBottom: Int,
+    ): Pair<Int, Int> {
+        if (duplicateBottom <= duplicateTop) return duplicateTop to duplicateBottom
+        // TOP_BAR sits strictly above the split halves -> preserve its own fixed height bounds.
+        if (duplicateBottom <= splitTop) {
+            return duplicateTop to duplicateBottom
+        }
+        // CENTER_SLOT overlaps the split halves vertically -> clamp strictly to fixed split height.
+        val clampedTop = duplicateTop.coerceAtLeast(splitTop)
+        val clampedBottom = duplicateBottom.coerceAtMost(splitBottom).coerceAtLeast(clampedTop)
+        return clampedTop to clampedBottom
+    }
+
     fun apply(
         bounds: KeyboardInsetsBounds,
         outInsets: InputMethodService.Insets,
@@ -172,7 +195,17 @@ object ImeInsetsCalculator {
                 region.op(left!!, Region.Op.UNION)
                 region.op(right!!, Region.Op.UNION)
                 if (computed.includeDuplicateInSplitRegion && dup != null && !dup.isEmpty) {
-                    region.op(dup, Region.Op.UNION)
+                    val splitTop = minOf(left.top, right.top)
+                    val splitBottom = maxOf(left.bottom, right.bottom)
+                    val (alignedTop, alignedBottom) = alignDuplicateVerticalBoundsForSplit(
+                        duplicateTop = dup.top,
+                        duplicateBottom = dup.bottom,
+                        splitTop = splitTop,
+                        splitBottom = splitBottom,
+                    )
+                    if (alignedBottom > alignedTop) {
+                        region.op(Rect(dup.left, alignedTop, dup.right, alignedBottom), Region.Op.UNION)
+                    }
                 }
                 outInsets.touchableRegion.set(region)
             }

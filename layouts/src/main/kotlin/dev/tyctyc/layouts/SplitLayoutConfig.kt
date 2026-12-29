@@ -28,6 +28,21 @@ data class SplitGeometry(
 ) {
     val totalFraction: Float
         get() = halfFraction * 2f + centerGapFraction
+
+    /**
+     * Exact deterministic height of a 4-row split half and the center duplicate slot in dp.
+     * Depends strictly on [SplitLayoutConfig.heightScale] — never on font size or text length.
+     */
+    val fixedSplitHeightDp: Float
+        get() = scaledKeyHeightDp * SplitLayoutConfig.SPLIT_KEY_ROWS +
+            SplitLayoutConfig.SPLIT_ROW_SPACING_DP * (SplitLayoutConfig.SPLIT_KEY_ROWS - 1) +
+            SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP * 2f
+
+    /**
+     * Fixed height for TOP_BAR duplicate placement so font size changes never shift keyboard height.
+     */
+    val fixedTopDuplicateBarHeightDp: Float
+        get() = SplitLayoutConfig.TOP_DUPLICATE_BAR_HEIGHT_DP
 }
 
 /**
@@ -102,6 +117,10 @@ data class SplitLayoutConfig(
         const val MIN_CENTER_GAP_FRACTION: Float = 0.12f
         const val MAX_CENTER_GAP_FRACTION: Float = 0.55f
         const val BASE_LANDSCAPE_KEY_HEIGHT_DP: Float = 42f
+        const val SPLIT_KEY_ROWS: Int = 4
+        const val SPLIT_ROW_SPACING_DP: Float = 5f
+        const val SPLIT_HALF_VERTICAL_PADDING_DP: Float = 6f
+        const val TOP_DUPLICATE_BAR_HEIGHT_DP: Float = 42f
         const val DEFAULT_MIN_CENTER_SLOT_WIDTH_DP: Float = 120f
 
         val DEFAULT_PLACEMENT: SplitDuplicatePlacement = SplitDuplicatePlacement.CENTER_SLOT
