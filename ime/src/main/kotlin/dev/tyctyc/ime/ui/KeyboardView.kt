@@ -8,6 +8,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.tyctyc.ime.CursorScrubAccumulator
 import dev.tyctyc.ime.FieldDuplicateState
 import dev.tyctyc.ime.KeyboardInsetsBounds
 import dev.tyctyc.layouts.KeyAction
@@ -65,6 +67,7 @@ import dev.tyctyc.layouts.TouchFeelConfig
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private val KeyboardBg = Color(0xFF1A1C1E)
 private val KeyBgNormal = Color(0xFF2D3136)
@@ -73,10 +76,13 @@ private val KeyBgPressed = Color(0xFF56616E)
 private val KeyBgActiveShift = Color(0xFF4C7EFF)
 private val KeyTextColor = Color(0xFFF2F4F7)
 private val DuplicateBarBg = Color(0xFF22262B)
+private val DuplicateBarScrubBg = Color(0xFF273447)
 private val DuplicateTextColor = Color(0xFFE3E7ED)
 private val DuplicateSelectionBg = Color(0x554C7EFF)
 private val DuplicateComposingBadgeBg = Color(0xFF39465E)
 private val DuplicateCaretColor = Color(0xFF669DF6)
+private val DuplicateScrubBorderColor = Color(0xAA669DF6)
+private val DuplicateScrubStepDp = 10.dp
 
 /**
  * Reusable MVP-0 Compose keyboard used by both [dev.tyctyc.ime.TycInputMethodService]
@@ -99,6 +105,11 @@ fun KeyboardView(
     onKeyAction: (KeyAction) -> Unit,
     onMoveCursorLeft: () -> Unit = {},
     onMoveCursorRight: () -> Unit = {},
+    onScrubCursorSteps: (Int) -> Unit = { steps ->
+        if (steps > 0) repeat(steps) { onMoveCursorRight() }
+        else if (steps < 0) repeat(-steps) { onMoveCursorLeft() }
+    },
+    onScrubStateChanged: (Boolean) -> Unit = {},
     onInsetsBoundsChanged: (KeyboardInsetsBounds) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -169,6 +180,8 @@ fun KeyboardView(
                 touchFeel = touchFeel,
                 onMoveCursorLeft = onMoveCursorLeft,
                 onMoveCursorRight = onMoveCursorRight,
+                onScrubCursorSteps = onScrubCursorSteps,
+                onScrubStateChanged = onScrubStateChanged,
                 modifier = Modifier
                     .fillMaxWidth()
                     .onGloballyPositioned { coords ->
@@ -276,15 +289,25 @@ private fun FieldDuplicateBar(
     touchFeel: TouchFeelConfig,
     onMoveCursorLeft: () -> Unit,
     onMoveCursorRight: () -> Unit,
+    onScrubCursorSteps: (Int) -> Unit,
+    onScrubStateChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
     val scrollState = rememberScrollState()
+    val currentTouchFeel by rememberUpdatedState(touchFeel)
+    val currentOnScrubSteps by rememberUpdatedState(onScrubCursorSteps)
+    val currentOnScrubStateChanged by rememberUpdatedState(onScrubStateChanged)
+
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var caretVisible by remember { mutableStateOf(true) }
+    var isScrubbing by remember { mutableStateOf(false) }
 
-    // Keep caret immediately visible after every text/cursor update, then blink steadily.
-    LaunchedEffect(state.text, state.selectionStart, state.selectionEnd) {
+    // Keep caret solid during active scrubbing and immediately after updates, then blink steadily.
+    LaunchedEffect(state.text, state.selectionStart, state.selectionEnd, isScrubbing) {
         caretVisible = true
+        if (isScrubbing) return@LaunchedEffect
         while (true) {
             delay(530L)
             caretVisible = !caretVisible
@@ -330,7 +353,7 @@ private fun FieldDuplicateBar(
 
     Row(
         modifier = modifier
-            .background(DuplicateBarBg)
+            .background(if (isScrubbing) DuplicateBarScrubBg else DuplicateBarBg)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -341,6 +364,15 @@ private fun FieldDuplicateBar(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
         )
+
+        if (isScrubbing) {
+            Text(
+                text = "↔",
+                color = DuplicateCaretColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
 
         if (state.hasComposing) {
             Text(
@@ -355,11 +387,94 @@ private fun FieldDuplicateBar(
             )
         }
 
+        // Dedicated horizontal scrub surface — kept separate from ← / → buttons and yields on vertical scroll.
         Box(
             modifier = Modifier
                 .weight(1f)
-                .horizontalScroll(scrollState)
-                .padding(vertical = 2.dp),
+                .clip(RoundedCornerShape(6.dp))
+                .then(
+                    if (isScrubbing) {
+                        Modifier
+                            .border(1.dp, DuplicateScrubBorderColor, RoundedCornerShape(6.dp))
+                            .background(Color(0x22669DF6))
+                    } else {
+                        Modifier
+                    }
+                )
+                .pointerInput(Unit) {
+                    val stepPx = with(density) { DuplicateScrubStepDp.toPx() }
+                    val activationSlopPx = viewConfiguration.touchSlop.coerceAtMost(stepPx)
+                    val accumulator = CursorScrubAccumulator(stepPx = stepPx)
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val tf = currentTouchFeel
+                        val verticalCancelPx = with(density) { tf.cancelSlopDp.dp.toPx() }
+                        var prevX = down.position.x
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var active = false
+                        var pendingSteps = 0
+                        var lastFlushMs = 0L
+                        accumulator.reset()
+
+                        fun flushStepsIfNeeded(force: Boolean) {
+                            if (pendingSteps == 0) return
+                            val now = SystemClock.uptimeMillis()
+                            if (force || !tf.isWithinDebounceWindow(lastFlushMs, now)) {
+                                val batch = pendingSteps
+                                pendingSteps = 0
+                                lastFlushMs = now
+                                performScrubStepHaptic(context, tf)
+                                currentOnScrubSteps(batch)
+                            }
+                        }
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+
+                                val dx = change.position.x - prevX
+                                prevX = change.position.x
+                                totalDx = change.position.x - down.position.x
+                                totalDy = change.position.y - down.position.y
+
+                                if (!active) {
+                                    // Yield to vertical scrolling if user drags vertically.
+                                    if (abs(totalDy) > activationSlopPx && abs(totalDy) > abs(totalDx)) {
+                                        break
+                                    }
+                                    if (abs(totalDx) >= activationSlopPx && abs(totalDx) > abs(totalDy)) {
+                                        active = true
+                                        isScrubbing = true
+                                        currentOnScrubStateChanged(true)
+                                        change.consume()
+                                        pendingSteps += accumulator.feedDelta(totalDx)
+                                        flushStepsIfNeeded(force = true)
+                                    }
+                                } else {
+                                    if (abs(totalDy) > verticalCancelPx) {
+                                        break
+                                    }
+                                    change.consume()
+                                    pendingSteps += accumulator.feedDelta(dx)
+                                    flushStepsIfNeeded(force = false)
+                                }
+                            }
+                        } finally {
+                            if (active) {
+                                flushStepsIfNeeded(force = true)
+                                isScrubbing = false
+                                currentOnScrubStateChanged(false)
+                            }
+                            accumulator.reset()
+                        }
+                    }
+                }
+                .horizontalScroll(scrollState, enabled = false)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             Text(
@@ -375,7 +490,7 @@ private fun FieldDuplicateBar(
                         drawContent()
                         if (caretVisible) {
                             val layout = textLayoutResult
-                            val strokePx = 2.dp.toPx()
+                            val strokePx = if (isScrubbing) 2.5.dp.toPx() else 2.dp.toPx()
                             val caretX: Float
                             val caretTop: Float
                             val caretBottom: Float
@@ -647,6 +762,20 @@ private fun KeyCapButton(
 private fun LayoutCoordinates.toAndroidRect(): Rect {
     val b = boundsInWindow()
     return Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())
+}
+
+private fun performScrubStepHaptic(context: Context, config: TouchFeelConfig) {
+    if (!config.hapticEnabled || config.hapticDurationMs <= 0L) return
+    val lightDuration = (config.hapticDurationMs / 2L).coerceAtLeast(4L)
+    val lightAmplitude = if (config.hapticAmplitude == TouchFeelConfig.DEFAULT_AMPLITUDE) {
+        TouchFeelConfig.DEFAULT_AMPLITUDE
+    } else {
+        (config.hapticAmplitude / 2).coerceIn(1, 255)
+    }
+    performKeyHaptic(
+        context = context,
+        config = config.copy(hapticDurationMs = lightDuration, hapticAmplitude = lightAmplitude),
+    )
 }
 
 private fun performKeyHaptic(context: Context, config: TouchFeelConfig) {

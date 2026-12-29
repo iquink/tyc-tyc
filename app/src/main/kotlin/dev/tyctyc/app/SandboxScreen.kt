@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tyctyc.hardware.HardwareProfile
 import dev.tyctyc.hardware.HardwareProfileLoader
+import dev.tyctyc.ime.CursorScrubMath
 import dev.tyctyc.ime.FieldDuplicateState
 import dev.tyctyc.ime.FieldDuplicateSync
 import dev.tyctyc.ime.ImeSettingsStore
@@ -138,6 +139,18 @@ fun SandboxScreen(
                             }
                         },
                 )
+                OutlinedButton(
+                    onClick = {
+                        val sample = "Привет, мир! Åäö testing long scrub text " +
+                            "🚀🧪 проверка UTF-16 суррогатных пар и прокрутки каретки в дубликате поля — 1234567890."
+                        passwordFocused = false
+                        onPasswordFocusChanged(false)
+                        normalField = TextFieldValue(sample, TextRange(sample.length))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Тест скраббинга: длинный текст + UTF-16")
+                }
                 OutlinedTextField(
                     value = passwordText,
                     onValueChange = { passwordText = it },
@@ -247,20 +260,14 @@ fun SandboxScreen(
                         }
                     }
 
-                    fun moveNormalCaret(forward: Boolean) {
-                        if (sensitiveNow) return
-                        val t = normalField.text
-                        val s = normalField.selection.min.coerceIn(0, t.length)
-                        val e = normalField.selection.max.coerceIn(0, t.length)
-                        val target = if (s != e) {
-                            if (forward) e else s
-                        } else if (forward) {
-                            val step = FieldDuplicateSync.forwardStepCodeUnits(t.substring(e))
-                            (e + step).coerceAtMost(t.length)
-                        } else {
-                            val step = FieldDuplicateSync.backwardStepCodeUnits(t.substring(0, s))
-                            (s - step).coerceAtLeast(0)
-                        }
+                    fun moveNormalCaretBySteps(steps: Int) {
+                        if (sensitiveNow || steps == 0) return
+                        val target = CursorScrubMath.computeTargetOffset(
+                            text = normalField.text,
+                            selectionStart = normalField.selection.start,
+                            selectionEnd = normalField.selection.end,
+                            steps = steps,
+                        )
                         normalField = normalField.copy(selection = TextRange(target))
                     }
 
@@ -276,8 +283,9 @@ fun SandboxScreen(
                         fieldDuplicateState = simDuplicateState,
                         splitGapFraction = settings.splitGapFraction,
                         touchFeel = TouchFeelConfig.DEFAULT,
-                        onMoveCursorLeft = { moveNormalCaret(forward = false) },
-                        onMoveCursorRight = { moveNormalCaret(forward = true) },
+                        onMoveCursorLeft = { moveNormalCaretBySteps(-1) },
+                        onMoveCursorRight = { moveNormalCaretBySteps(1) },
+                        onScrubCursorSteps = { steps -> moveNormalCaretBySteps(steps) },
                         onKeyAction = { action ->
                             when (action) {
                                 is KeyAction.Character -> {
