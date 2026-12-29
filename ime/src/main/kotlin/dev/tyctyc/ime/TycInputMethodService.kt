@@ -71,6 +71,8 @@ class TycInputMethodService :
     private var shifted by mutableStateOf(false)
     private var symbolsActive by mutableStateOf(false)
     private var isSensitiveInput by mutableStateOf(false)
+    private var selectionModeActive by mutableStateOf(false)
+    private var selectionAnchor: Int? = null
     private var fieldDuplicateState by mutableStateOf(FieldDuplicateState.EMPTY)
     private var trackedSelStart: Int = -1
     private var trackedSelEnd: Int = -1
@@ -125,14 +127,16 @@ class TycInputMethodService :
                     isSensitiveInput = sensitiveNow,
                     fieldPreviewText = if (sensitiveNow) "" else fieldDuplicateState.text,
                     fieldDuplicateState = if (sensitiveNow) FieldDuplicateState.EMPTY else fieldDuplicateState,
+                    selectionModeActive = !sensitiveNow && selectionModeActive,
                     splitGapFraction = settings.splitGapFraction,
                     bottomNavInsetPx = portraitBottomNavInsetPx,
                     touchFeel = touchFeelConfig,
                     onKeyAction = ::handleSoftKeyAction,
-                    onMoveCursorLeft = { scrubCursorBySteps(-1) },
-                    onMoveCursorRight = { scrubCursorBySteps(1) },
-                    onScrubCursorSteps = ::scrubCursorBySteps,
+                    onMoveCursorLeft = { handleDuplicateNavigationSteps(-1) },
+                    onMoveCursorRight = { handleDuplicateNavigationSteps(1) },
+                    onScrubCursorSteps = ::handleDuplicateNavigationSteps,
                     onScrubStateChanged = ::handleScrubStateChanged,
+                    onToggleSelectionMode = ::toggleSelectionMode,
                     onInsetsBoundsChanged = { bounds ->
                         latestInsetsBounds = bounds
                         refreshPortraitBottomNavInset()
@@ -169,6 +173,7 @@ class TycInputMethodService :
         trackedSelEnd = attribute?.initialSelEnd ?: -1
         trackedCandidatesStart = -1
         trackedCandidatesEnd = -1
+        clearSelectionMode()
         scrubEchoGuard.reset()
         updateSensitivity(attribute)
         if (isSensitiveInput) {
@@ -200,6 +205,7 @@ class TycInputMethodService :
         super.onFinishInput()
         inputConnectionQueue.clearPending()
         hardwareKeyMapper.resetTracking()
+        clearSelectionMode()
         scrubEchoGuard.reset()
         fieldDuplicateState = FieldDuplicateState.EMPTY
         trackedSelStart = -1
@@ -227,6 +233,7 @@ class TycInputMethodService :
         )
         val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
         if (sensitiveNow) {
+            clearSelectionMode()
             scrubEchoGuard.reset()
             fieldDuplicateState = FieldDuplicateState.EMPTY
             return
@@ -234,8 +241,22 @@ class TycInputMethodService :
         if (scrubEchoGuard.shouldIgnoreEcho(newSelStart, newSelEnd, SystemClock.uptimeMillis())) {
             return
         }
-        trackedSelStart = newSelStart
-        trackedSelEnd = newSelEnd
+        // Preserve directed anchor/activeEnd if host editor normalized a backward selection while anchor is locked.
+        val anchor = selectionAnchor
+        if (selectionModeActive && anchor != null) {
+            val minSel = minOf(newSelStart, newSelEnd)
+            val maxSel = maxOf(newSelStart, newSelEnd)
+            if (anchor == maxSel && minSel < maxSel) {
+                trackedSelStart = maxSel
+                trackedSelEnd = minSel
+            } else {
+                trackedSelStart = newSelStart
+                trackedSelEnd = newSelEnd
+            }
+        } else {
+            trackedSelStart = newSelStart
+            trackedSelEnd = newSelEnd
+        }
         trackedCandidatesStart = candidatesStart
         trackedCandidatesEnd = candidatesEnd
         refreshFieldPreviewBestEffort()
@@ -297,6 +318,7 @@ class TycInputMethodService :
     private fun handleSoftKeyAction(action: KeyAction) {
         when (action) {
             is KeyAction.Character -> {
+                clearSelectionMode()
                 val out = action.output(shifted)
                 inputConnectionQueue.commitText(out)
                 if (shifted && !symbolsActive) {
@@ -310,21 +332,25 @@ class TycInputMethodService :
             }
 
             KeyAction.Backspace -> {
+                clearSelectionMode()
                 inputConnectionQueue.deleteBackward()
                 refreshFieldPreviewBestEffort()
             }
 
             KeyAction.Enter -> {
+                clearSelectionMode()
                 inputConnectionQueue.performEnter(currentInputEditorInfo)
                 refreshFieldPreviewBestEffort()
             }
 
             KeyAction.Space -> {
+                clearSelectionMode()
                 inputConnectionQueue.commitText(" ")
                 refreshFieldPreviewBestEffort()
             }
 
             KeyAction.SwitchLayout -> {
+                clearSelectionMode()
                 val next = ImeSettingsStore.settings.value.activeLayout.next()
                 switchActiveLayout(next)
             }
@@ -456,9 +482,99 @@ class TycInputMethodService :
             hostFlagSecureActive = settings.hostFlagSecureActive,
         )
         if (isSensitiveInput) {
+            clearSelectionMode()
             scrubEchoGuard.reset()
             fieldDuplicateState = FieldDuplicateState.EMPTY
         }
+    }
+
+    private fun clearSelectionMode() {
+        selectionModeActive = false
+        selectionAnchor = null
+    }
+
+    private fun toggleSelectionMode() {
+        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
+        if (sensitiveNow) {
+            clearSelectionMode()
+            return
+        }
+        if (selectionModeActive) {
+            clearSelectionMode()
+        } else {
+            selectionModeActive = true
+            selectionAnchor = if (trackedSelStart >= 0) trackedSelStart else null
+        }
+    }
+
+    private fun handleDuplicateNavigationSteps(steps: Int) {
+        if (steps == 0) return
+        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
+        if (sensitiveNow) return
+
+        // Extend selection from current anchor when SEL mode is active OR Shift + ←/→ is held/toggled.
+        if (selectionModeActive || shifted) {
+            extendSelectionBySteps(steps)
+        } else {
+            scrubCursorBySteps(steps)
+        }
+    }
+
+    private fun extendSelectionBySteps(steps: Int) {
+        if (steps == 0) return
+        val settings = ImeSettingsStore.settings.value
+        val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
+        if (sensitiveNow) return
+
+        scrubEchoGuard.onBatchEnqueued()
+        inputConnectionQueue.enqueue { ic ->
+            try {
+                ic.finishComposingText()
+                val rawIc = currentInputConnection
+                val updated = if (rawIc != null && trackedSelStart >= 0 && trackedSelEnd >= 0) {
+                    val anchor = selectionAnchor ?: trackedSelStart
+                    val activeEnd = trackedSelEnd
+                    selectionAnchor = anchor
+
+                    val readCount = (kotlin.math.abs(steps) * 2).coerceAtLeast(8)
+                    val before = ic.getTextBeforeCursor(readCount, 0)
+                    val selected = ic.getSelectedText(0)
+                    val after = ic.getTextAfterCursor(readCount, 0)
+
+                    val range = FieldDuplicateSync.extendSelectionWithSurrounding(
+                        anchor = anchor,
+                        activeEnd = activeEnd,
+                        beforeMinSelection = before,
+                        selectedText = selected,
+                        afterMaxSelection = after,
+                        steps = steps,
+                    )
+                    if (range != null && rawIc.setSelection(range.start, range.end)) {
+                        trackedSelStart = range.start
+                        trackedSelEnd = range.end
+                        scrubEchoGuard.onSelectionDispatched(range.start, range.end, SystemClock.uptimeMillis())
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+
+                if (!updated) {
+                    val dpadCode = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+                    val now = SystemClock.uptimeMillis()
+                    repeat(kotlin.math.abs(steps)) {
+                        rawIc?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, dpadCode, 0, KeyEvent.META_SHIFT_ON))
+                        rawIc?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, dpadCode, 0, KeyEvent.META_SHIFT_ON))
+                    }
+                    scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis())
+                }
+            } finally {
+                scrubEchoGuard.onBatchCompleted()
+            }
+        }
+        refreshFieldPreviewBestEffort()
     }
 
     private fun handleScrubStateChanged(active: Boolean) {
@@ -575,6 +691,7 @@ class TycInputMethodService :
                         selected = selected,
                         after = after,
                         rawSelStart = selStartSnapshot,
+                        rawSelEnd = selEndSnapshot,
                         composingStart = compStartSnapshot,
                         composingEnd = compEndSnapshot,
                         isSensitive = false,

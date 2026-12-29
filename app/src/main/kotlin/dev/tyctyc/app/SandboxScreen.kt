@@ -75,6 +75,7 @@ fun SandboxScreen(
     var simulateLandscape by remember { mutableStateOf(true) }
     var simShifted by remember { mutableStateOf(false) }
     var simSymbols by remember { mutableStateOf(false) }
+    var simSelectionMode by remember { mutableStateOf(false) }
 
     // Hardware profile JSON editor state
     var profileDraft by remember(settings.hardwareProfileJson) {
@@ -139,17 +140,37 @@ fun SandboxScreen(
                             }
                         },
                 )
-                OutlinedButton(
-                    onClick = {
-                        val sample = "Привет, мир! Åäö testing long scrub text " +
-                            "🚀🧪 проверка UTF-16 суррогатных пар и прокрутки каретки в дубликате поля — 1234567890."
-                        passwordFocused = false
-                        onPasswordFocusChanged(false)
-                        normalField = TextFieldValue(sample, TextRange(sample.length))
-                    },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Тест скраббинга: длинный текст + UTF-16")
+                    OutlinedButton(
+                        onClick = {
+                            val sample = "Привет, мир! Åäö testing long scrub text " +
+                                "🚀🧪 проверка UTF-16 суррогатных пар и прокрутки каретки в дубликате поля — 1234567890."
+                            passwordFocused = false
+                            onPasswordFocusChanged(false)
+                            simSelectionMode = false
+                            normalField = TextFieldValue(sample, TextRange(sample.length))
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Длинный UTF-16", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val sample = "Привет, мир! Åäö 🚀🧪 проверка выделения UTF-16 — 1234567890."
+                            val start = sample.indexOf("Åäö")
+                            val end = sample.indexOf("проверка") + "проверка".length
+                            passwordFocused = false
+                            onPasswordFocusChanged(false)
+                            simSelectionMode = true
+                            normalField = TextFieldValue(sample, TextRange(start, end))
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Выделение UTF-16", maxLines = 1)
+                    }
                 }
                 OutlinedTextField(
                     value = passwordText,
@@ -262,13 +283,23 @@ fun SandboxScreen(
 
                     fun moveNormalCaretBySteps(steps: Int) {
                         if (sensitiveNow || steps == 0) return
-                        val target = CursorScrubMath.computeTargetOffset(
-                            text = normalField.text,
-                            selectionStart = normalField.selection.start,
-                            selectionEnd = normalField.selection.end,
-                            steps = steps,
-                        )
-                        normalField = normalField.copy(selection = TextRange(target))
+                        if (simSelectionMode || simShifted) {
+                            val range = FieldDuplicateSync.extendSelectionInText(
+                                text = normalField.text,
+                                anchor = normalField.selection.start,
+                                activeEnd = normalField.selection.end,
+                                steps = steps,
+                            )
+                            normalField = normalField.copy(selection = TextRange(range.start, range.end))
+                        } else {
+                            val target = CursorScrubMath.computeTargetOffset(
+                                text = normalField.text,
+                                selectionStart = normalField.selection.start,
+                                selectionEnd = normalField.selection.end,
+                                steps = steps,
+                            )
+                            normalField = normalField.copy(selection = TextRange(target))
+                        }
                     }
 
                     KeyboardView(
@@ -281,14 +312,21 @@ fun SandboxScreen(
                         isSensitiveInput = sensitiveNow,
                         fieldPreviewText = simDuplicateState.text,
                         fieldDuplicateState = simDuplicateState,
+                        selectionModeActive = !sensitiveNow && simSelectionMode,
                         splitGapFraction = settings.splitGapFraction,
                         touchFeel = TouchFeelConfig.DEFAULT,
                         onMoveCursorLeft = { moveNormalCaretBySteps(-1) },
                         onMoveCursorRight = { moveNormalCaretBySteps(1) },
                         onScrubCursorSteps = { steps -> moveNormalCaretBySteps(steps) },
+                        onToggleSelectionMode = {
+                            if (!sensitiveNow) {
+                                simSelectionMode = !simSelectionMode
+                            }
+                        },
                         onKeyAction = { action ->
                             when (action) {
                                 is KeyAction.Character -> {
+                                    simSelectionMode = false
                                     val out = action.output(simShifted)
                                     if (passwordFocused) passwordText += out else insertIntoNormalField(out)
                                     if (simShifted && !simSymbols) simShifted = false
@@ -296,6 +334,7 @@ fun SandboxScreen(
 
                                 KeyAction.Shift -> simShifted = !simShifted
                                 KeyAction.Backspace -> {
+                                    simSelectionMode = false
                                     if (passwordFocused) {
                                         val del = Utf16TextUtils.backwardDeleteCodeUnits(passwordText)
                                         if (passwordText.isNotEmpty()) {
@@ -307,14 +346,17 @@ fun SandboxScreen(
                                 }
 
                                 KeyAction.Enter -> {
+                                    simSelectionMode = false
                                     if (!passwordFocused) insertIntoNormalField("\n")
                                 }
 
                                 KeyAction.Space -> {
+                                    simSelectionMode = false
                                     if (passwordFocused) passwordText += " " else insertIntoNormalField(" ")
                                 }
 
                                 KeyAction.SwitchLayout -> {
+                                    simSelectionMode = false
                                     ImeSettingsStore.update { it.copy(activeLayout = it.activeLayout.next()) }
                                     simShifted = false
                                 }

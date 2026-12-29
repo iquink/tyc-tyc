@@ -168,7 +168,8 @@ class ScrubEchoGuard(
 ) {
     private var scrubbing: Boolean = false
     private var inFlightBatches: Int = 0
-    private var expectedTargetOffset: Int? = null
+    private var expectedSelStart: Int? = null
+    private var expectedSelEnd: Int? = null
     private var lastDispatchTimeMs: Long = 0L
 
     fun setScrubbing(active: Boolean) {
@@ -180,13 +181,19 @@ class ScrubEchoGuard(
     }
 
     fun onTargetDispatched(targetOffset: Int, nowMs: Long) {
-        expectedTargetOffset = targetOffset
+        onSelectionDispatched(targetOffset, targetOffset, nowMs)
+    }
+
+    fun onSelectionDispatched(selStart: Int, selEnd: Int, nowMs: Long) {
+        expectedSelStart = selStart
+        expectedSelEnd = selEnd
         lastDispatchTimeMs = nowMs
     }
 
     fun onFallbackDispatched(nowMs: Long) {
         // DPAD fallback has no exact expected offset; guard only briefly while in-flight.
-        expectedTargetOffset = null
+        expectedSelStart = null
+        expectedSelEnd = null
         lastDispatchTimeMs = nowMs
     }
 
@@ -199,7 +206,8 @@ class ScrubEchoGuard(
     fun reset() {
         scrubbing = false
         inFlightBatches = 0
-        expectedTargetOffset = null
+        expectedSelStart = null
+        expectedSelEnd = null
         lastDispatchTimeMs = 0L
     }
 
@@ -209,17 +217,23 @@ class ScrubEchoGuard(
     fun shouldIgnoreEcho(newSelStart: Int, newSelEnd: Int, nowMs: Long): Boolean {
         if (inFlightBatches > 0) return true
 
-        val expected = expectedTargetOffset
-        if (expected != null) {
-            if (newSelStart == expected && newSelEnd == expected) {
-                expectedTargetOffset = null
+        val expStart = expectedSelStart
+        val expEnd = expectedSelEnd
+        if (expStart != null && expEnd != null) {
+            val exactMatch = newSelStart == expStart && newSelEnd == expEnd
+            val normalizedMatch = minOf(newSelStart, newSelEnd) == minOf(expStart, expEnd) &&
+                maxOf(newSelStart, newSelEnd) == maxOf(expStart, expEnd)
+            if (exactMatch || normalizedMatch) {
+                expectedSelStart = null
+                expectedSelEnd = null
                 return false
             }
             val elapsed = nowMs - lastDispatchTimeMs
             if (elapsed in 0 until echoTimeoutMs) {
                 return true
             }
-            expectedTargetOffset = null
+            expectedSelStart = null
+            expectedSelEnd = null
         }
 
         if (scrubbing) {

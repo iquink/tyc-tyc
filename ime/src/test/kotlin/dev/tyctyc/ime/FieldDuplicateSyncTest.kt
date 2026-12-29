@@ -128,5 +128,103 @@ class FieldDuplicateSyncTest {
             isSensitive = true,
         )
         assertEquals(FieldDuplicateState.EMPTY, s2)
+        assertFalse(s2.hasSelectionRange)
+        assertEquals(0, s2.selectedCodePointCount)
+    }
+
+    @Test
+    fun `alignToUtf16Boundary snaps mid-surrogate offsets cleanly without splitting pairs`() {
+        val rocket = String(Character.toChars(0x1F680))
+        val text = "a${rocket}b" // indices: a=0, high=1, low=2, b=3, end=4
+
+        assertEquals(1, FieldDuplicateSync.alignToUtf16Boundary(text, 2, preferForward = false))
+        assertEquals(3, FieldDuplicateSync.alignToUtf16Boundary(text, 2, preferForward = true))
+        assertEquals(0, FieldDuplicateSync.alignToUtf16Boundary(text, -5, preferForward = false))
+        assertEquals(4, FieldDuplicateSync.alignToUtf16Boundary(text, 99, preferForward = true))
+    }
+
+    @Test
+    fun `buildFromSurrounding preserves backward selection direction and UTF-16 code point count`() {
+        val rocket = String(Character.toChars(0x1F680))
+        val state = FieldDuplicateSync.buildFromSurrounding(
+            before = "ab",
+            selected = "${rocket}å",
+            after = "z",
+            rawSelStart = 5, // anchor on right
+            rawSelEnd = 2,   // active moving edge on left
+        )
+        assertEquals("ab${rocket}åz", state.text)
+        assertTrue(state.hasSelectionRange)
+        assertEquals(2, state.normalizedSelectionStart)
+        assertEquals(5, state.normalizedSelectionEnd)
+        assertEquals(2, state.caretIndex)  // active edge on left
+        assertEquals(5, state.anchorIndex) // anchor on right
+        assertEquals(2, state.selectedCodePointCount) // rocket (1 cp) + å (1 cp)
+    }
+
+    @Test
+    fun `extendSelectionInText extends, shrinks, and crosses anchor safely over UTF-16 surrogate pairs`() {
+        val rocket = String(Character.toChars(0x1F680))
+        val tube = String(Character.toChars(0x1F9EA))
+        val text = "a${rocket}${tube}ö" // a(0..1), rocket(1..3), tube(3..5), ö(5..6)
+
+        // Extend forward from anchor=1 over rocket + tube (2 steps -> 1..5)
+        val r1 = FieldDuplicateSync.extendSelectionInText(text, anchor = 1, activeEnd = 1, steps = 2)
+        assertEquals(SelectionRange(1, 5), r1)
+
+        // Shrink back by 1 step over tube (1..3)
+        val r2 = FieldDuplicateSync.extendSelectionInText(text, anchor = r1.start, activeEnd = r1.end, steps = -1)
+        assertEquals(SelectionRange(1, 3), r2)
+
+        // Cross anchor backward by 2 steps: 3 -> 1 -> 0 (backward selection 1..0)
+        val r3 = FieldDuplicateSync.extendSelectionInText(text, anchor = r2.start, activeEnd = r2.end, steps = -2)
+        assertEquals(SelectionRange(1, 0), r3)
+
+        // Clamp at text boundaries
+        val rMax = FieldDuplicateSync.extendSelectionInText(text, anchor = 1, activeEnd = 1, steps = 50)
+        assertEquals(SelectionRange(1, text.length), rMax)
+        val rMin = FieldDuplicateSync.extendSelectionInText(text, anchor = 5, activeEnd = 5, steps = -50)
+        assertEquals(SelectionRange(5, 0), rMin)
+    }
+
+    @Test
+    fun `extendSelectionWithSurrounding extends forward and backward across surrogate boundaries`() {
+        val rocket = String(Character.toChars(0x1F680))
+
+        // Caret at 7 right before rocket in "Привет 🚀 мир": +1 selects entire rocket (7..9)
+        val forward = FieldDuplicateSync.extendSelectionWithSurrounding(
+            anchor = 7,
+            activeEnd = 7,
+            beforeMinSelection = "Привет ",
+            selectedText = "",
+            afterMaxSelection = "$rocket мир",
+            steps = 1,
+        )
+        assertEquals(SelectionRange(7, 9), forward)
+
+        // Now shrink back by -1 from (7..9) -> collapses cleanly to (7..7)
+        val shrunk = FieldDuplicateSync.extendSelectionWithSurrounding(
+            anchor = 7,
+            activeEnd = 9,
+            beforeMinSelection = "Привет ",
+            selectedText = rocket,
+            afterMaxSelection = " мир",
+            steps = -1,
+        )
+        assertEquals(SelectionRange(7, 7), shrunk)
+    }
+
+    @Test
+    fun `ScrubEchoGuard accepts exact and normalized selection range echoes while blocking stale rollbacks`() {
+        val guard = ScrubEchoGuard(echoTimeoutMs = 300L)
+        guard.onBatchEnqueued()
+        guard.onSelectionDispatched(selStart = 10, selEnd = 6, nowMs = 1000L)
+        guard.onBatchCompleted()
+
+        // Stale rollback echo (10, 8) within timeout -> ignored
+        assertTrue(guard.shouldIgnoreEcho(newSelStart = 10, newSelEnd = 8, nowMs = 1050L))
+
+        // Editor-normalized backward selection echo (6, 10) -> accepted and clears guard
+        assertFalse(guard.shouldIgnoreEcho(newSelStart = 6, newSelEnd = 10, nowMs = 1080L))
     }
 }

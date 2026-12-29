@@ -1,8 +1,22 @@
 package dev.tyctyc.ime
 
+import kotlin.math.abs
+
+/**
+ * Directed selection range where [start] is the anchor and [end] is the active moving edge.
+ */
+data class SelectionRange(
+    val start: Int,
+    val end: Int,
+) {
+    val min: Int get() = minOf(start, end)
+    val max: Int get() = maxOf(start, end)
+    val isCollapsed: Boolean get() = start == end
+}
+
 /**
  * Snapshot of the landscape field duplicate preview bar: visible text window,
- * cursor/selection offsets inside [text], and active composing status.
+ * directed cursor/selection offsets inside [text], and active composing status.
  *
  * Strictly cleared to [EMPTY] whenever [SecurityPolicy.isSensitiveInput] is true.
  */
@@ -15,16 +29,45 @@ data class FieldDuplicateState(
     val composingEnd: Int = -1,
 ) {
     val normalizedSelectionStart: Int
-        get() = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+        get() = FieldDuplicateSync.alignToUtf16Boundary(
+            text = text,
+            offset = minOf(selectionStart, selectionEnd),
+            preferForward = false,
+        )
 
     val normalizedSelectionEnd: Int
-        get() = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+        get() = FieldDuplicateSync.alignToUtf16Boundary(
+            text = text,
+            offset = maxOf(selectionStart, selectionEnd),
+            preferForward = true,
+        )
 
+    /**
+     * Active edge of the caret/selection (right edge on forward selection, left edge on backward selection).
+     */
     val caretIndex: Int
-        get() = selectionEnd.coerceIn(0, text.length)
+        get() = FieldDuplicateSync.alignToUtf16Boundary(
+            text = text,
+            offset = selectionEnd,
+            preferForward = selectionEnd >= selectionStart,
+        )
+
+    val anchorIndex: Int
+        get() = FieldDuplicateSync.alignToUtf16Boundary(
+            text = text,
+            offset = selectionStart,
+            preferForward = selectionStart > selectionEnd,
+        )
 
     val hasSelectionRange: Boolean
         get() = normalizedSelectionStart < normalizedSelectionEnd
+
+    val selectedCodePointCount: Int
+        get() = if (hasSelectionRange) {
+            Character.codePointCount(text, normalizedSelectionStart, normalizedSelectionEnd)
+        } else {
+            0
+        }
 
     val validComposingRange: IntRange?
         get() = if (
@@ -44,14 +87,37 @@ data class FieldDuplicateState(
 }
 
 /**
- * Pure-JVM helpers for building UTF-16-safe preview windows and computing
- * code-point-aligned left/right cursor steps for the landscape duplicate bar.
+ * Pure-JVM helpers for building UTF-16-safe preview windows, computing code-point-aligned
+ * cursor steps, and extending/shrinking text selections from an anchor.
  */
 object FieldDuplicateSync {
 
     const val DEFAULT_BEFORE_CHARS: Int = 80
     const val DEFAULT_AFTER_CHARS: Int = 40
     const val DEFAULT_MAX_CODE_UNITS: Int = DEFAULT_BEFORE_CHARS + DEFAULT_AFTER_CHARS
+
+    /**
+     * Ensures [offset] is clamped to `0..text.length` and never lands between a UTF-16
+     * high surrogate and its paired low surrogate.
+     */
+    fun alignToUtf16Boundary(
+        text: CharSequence,
+        offset: Int,
+        preferForward: Boolean = false,
+    ): Int {
+        val clamped = offset.coerceIn(0, text.length)
+        if (clamped in 1 until text.length &&
+            Character.isLowSurrogate(text[clamped]) &&
+            Character.isHighSurrogate(text[clamped - 1])
+        ) {
+            return if (preferForward) {
+                (clamped + 1).coerceAtMost(text.length)
+            } else {
+                clamped - 1
+            }
+        }
+        return clamped
+    }
 
     /**
      * UTF-16 code units to step left (0 when [textBeforeCursor] is empty, 2 for a surrogate pair, else 1).
@@ -78,14 +144,90 @@ object FieldDuplicateSync {
     }
 
     /**
-     * Builds a cursor-centered [FieldDuplicateState] from `getTextBeforeCursor` + `getSelectedText`
-     * + `getTextAfterCursor`. Guaranteed to align the caret exactly even in long fields.
+     * Extends or shrinks a selection in [text] by moving [activeEnd] by [steps] UTF-16 code points
+     * while keeping [anchor] fixed. Supports crossing the anchor cleanly in either direction.
+     */
+    fun extendSelectionInText(
+        text: CharSequence,
+        anchor: Int,
+        activeEnd: Int,
+        steps: Int,
+    ): SelectionRange {
+        val len = text.length
+        val safeAnchor = alignToUtf16Boundary(text, anchor, preferForward = false)
+        var cursor = alignToUtf16Boundary(text, activeEnd, preferForward = activeEnd >= safeAnchor)
+        if (steps == 0) return SelectionRange(start = safeAnchor, end = cursor)
+
+        var remaining = abs(steps)
+        if (steps > 0) {
+            while (remaining > 0 && cursor < len) {
+                val delta = forwardStepCodeUnits(text.subSequence(cursor, len))
+                if (delta <= 0) break
+                cursor = (cursor + delta).coerceAtMost(len)
+                remaining -= 1
+            }
+        } else {
+            while (remaining > 0 && cursor > 0) {
+                val delta = backwardStepCodeUnits(text.subSequence(0, cursor))
+                if (delta <= 0) break
+                cursor = (cursor - delta).coerceAtLeast(0)
+                remaining -= 1
+            }
+        }
+        return SelectionRange(start = safeAnchor, end = cursor.coerceIn(0, len))
+    }
+
+    /**
+     * Extends or shrinks a selection using surrounding `InputConnection` slices
+     * (`getTextBeforeCursor` + `getSelectedText` + `getTextAfterCursor`).
+     */
+    fun extendSelectionWithSurrounding(
+        anchor: Int,
+        activeEnd: Int,
+        beforeMinSelection: CharSequence?,
+        selectedText: CharSequence?,
+        afterMaxSelection: CharSequence?,
+        steps: Int,
+    ): SelectionRange? {
+        if (beforeMinSelection == null && selectedText == null && afterMaxSelection == null) {
+            return null
+        }
+        val safeAnchor = anchor.coerceAtLeast(0)
+        val safeActive = activeEnd.coerceAtLeast(0)
+        val minSel = minOf(safeAnchor, safeActive)
+
+        val rawBefore = stripLeadingLowSurrogate(beforeMinSelection?.toString().orEmpty())
+        val rawSelected = selectedText?.toString().orEmpty()
+        val rawAfter = stripTrailingHighSurrogate(afterMaxSelection?.toString().orEmpty())
+
+        val combined = rawBefore + rawSelected + rawAfter
+        val windowOrigin = (minSel - rawBefore.length).coerceAtLeast(0)
+        val localAnchor = (safeAnchor - windowOrigin).coerceIn(0, combined.length)
+        val localActive = (safeActive - windowOrigin).coerceIn(0, combined.length)
+
+        val updatedLocal = extendSelectionInText(
+            text = combined,
+            anchor = localAnchor,
+            activeEnd = localActive,
+            steps = steps,
+        )
+        return SelectionRange(
+            start = safeAnchor,
+            end = (windowOrigin + updatedLocal.end).coerceAtLeast(0),
+        )
+    }
+
+    /**
+     * Builds a cursor/selection-centered [FieldDuplicateState] from `getTextBeforeCursor` +
+     * `getSelectedText` + `getTextAfterCursor`. Preserves selection direction when
+     * [rawSelStart] and [rawSelEnd] indicate a backward selection (`rawSelStart > rawSelEnd`).
      */
     fun buildFromSurrounding(
         before: CharSequence?,
         selected: CharSequence?,
         after: CharSequence?,
         rawSelStart: Int = -1,
+        rawSelEnd: Int = -1,
         composingStart: Int = -1,
         composingEnd: Int = -1,
         isSensitive: Boolean = false,
@@ -93,18 +235,29 @@ object FieldDuplicateSync {
         if (isSensitive) return FieldDuplicateState.EMPTY
 
         val safeBefore = sanitizeSingleLine(stripLeadingLowSurrogate(before?.toString().orEmpty()))
-        val safeSelected = sanitizeSingleLine(selected?.toString().orEmpty())
+        val safeSelected = sanitizeSingleLine(
+            stripTrailingHighSurrogate(stripLeadingLowSurrogate(selected?.toString().orEmpty())),
+        )
         val safeAfter = sanitizeSingleLine(stripTrailingHighSurrogate(after?.toString().orEmpty()))
 
         val combined = safeBefore + safeSelected + safeAfter
-        val previewSelStart = safeBefore.length
-        val previewSelEnd = safeBefore.length + safeSelected.length
+        val selLow = safeBefore.length
+        val selHigh = safeBefore.length + safeSelected.length
+        val isReversed = rawSelStart >= 0 && rawSelEnd >= 0 && rawSelStart > rawSelEnd
+        val previewSelStart = if (isReversed) selHigh else selLow
+        val previewSelEnd = if (isReversed) selLow else selHigh
+
+        val rawMinSel = if (rawSelStart >= 0 && rawSelEnd >= 0) {
+            minOf(rawSelStart, rawSelEnd)
+        } else {
+            rawSelStart
+        }
 
         val hasComposing = composingStart >= 0 && composingEnd > composingStart
-        val (mappedCompStart, mappedCompEnd) = if (hasComposing && rawSelStart >= 0) {
-            val windowOrigin = rawSelStart - safeBefore.length
-            val start = (composingStart - windowOrigin).coerceIn(0, combined.length)
-            val end = (composingEnd - windowOrigin).coerceIn(0, combined.length)
+        val (mappedCompStart, mappedCompEnd) = if (hasComposing && rawMinSel >= 0) {
+            val windowOrigin = rawMinSel - safeBefore.length
+            val start = alignToUtf16Boundary(combined, composingStart - windowOrigin, preferForward = false)
+            val end = alignToUtf16Boundary(combined, composingEnd - windowOrigin, preferForward = true)
             if (end > start) start to end else -1 to -1
         } else {
             -1 to -1
@@ -122,7 +275,7 @@ object FieldDuplicateSync {
 
     /**
      * Fallback builder when only full/extracted text and raw selection indices are available.
-     * Windows around [rawSelEnd] while preserving valid UTF-16 surrogate boundaries.
+     * Windows around [rawSelEnd] (active edge) while preserving valid UTF-16 surrogate boundaries.
      */
     fun buildFromFullText(
         fullText: String,
@@ -136,8 +289,16 @@ object FieldDuplicateSync {
         if (isSensitive) return FieldDuplicateState.EMPTY
 
         val sanitized = sanitizeSingleLine(fullText)
-        val clampedStart = if (rawSelStart >= 0) rawSelStart.coerceIn(0, sanitized.length) else sanitized.length
-        val clampedEnd = if (rawSelEnd >= 0) rawSelEnd.coerceIn(0, sanitized.length) else clampedStart
+        val clampedStart = if (rawSelStart >= 0) {
+            alignToUtf16Boundary(sanitized, rawSelStart, preferForward = false)
+        } else {
+            sanitized.length
+        }
+        val clampedEnd = if (rawSelEnd >= 0) {
+            alignToUtf16Boundary(sanitized, rawSelEnd, preferForward = rawSelEnd >= clampedStart)
+        } else {
+            clampedStart
+        }
 
         var windowStart = 0
         var windowEnd = sanitized.length
@@ -154,13 +315,17 @@ object FieldDuplicateSync {
         }
 
         val slice = if (windowStart < windowEnd) sanitized.substring(windowStart, windowEnd) else ""
-        val previewSelStart = (clampedStart - windowStart).coerceIn(0, slice.length)
-        val previewSelEnd = (clampedEnd - windowStart).coerceIn(0, slice.length)
+        val previewSelStart = alignToUtf16Boundary(slice, clampedStart - windowStart, preferForward = false)
+        val previewSelEnd = alignToUtf16Boundary(
+            slice,
+            clampedEnd - windowStart,
+            preferForward = clampedEnd >= clampedStart,
+        )
 
         val hasComposing = composingStart >= 0 && composingEnd > composingStart
         val (mappedCompStart, mappedCompEnd) = if (hasComposing) {
-            val s = (composingStart - windowStart).coerceIn(0, slice.length)
-            val e = (composingEnd - windowStart).coerceIn(0, slice.length)
+            val s = alignToUtf16Boundary(slice, composingStart - windowStart, preferForward = false)
+            val e = alignToUtf16Boundary(slice, composingEnd - windowStart, preferForward = true)
             if (e > s) s to e else -1 to -1
         } else {
             -1 to -1
