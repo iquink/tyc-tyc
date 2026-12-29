@@ -1,0 +1,137 @@
+package dev.tyctyc.layouts
+
+enum class SplitDuplicatePlacement(val code: String, val shortLabel: String) {
+    TOP_BAR("top_bar", "TOP"),
+    CENTER_SLOT("center_slot", "CENTER"),
+    AUTO("auto", "AUTO");
+
+    companion object {
+        fun fromCode(code: String?): SplitDuplicatePlacement? =
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) }
+    }
+}
+
+enum class ResolvedDuplicatePlacement {
+    TOP_BAR,
+    CENTER_SLOT,
+}
+
+/**
+ * Computed horizontal weights and scaled key height for landscape split mode.
+ */
+data class SplitGeometry(
+    val halfFraction: Float,
+    val centerGapFraction: Float,
+    val centerGapWidthDp: Float,
+    val scaledKeyHeightDp: Float,
+    val resolvedPlacement: ResolvedDuplicatePlacement,
+) {
+    val totalFraction: Float
+        get() = halfFraction * 2f + centerGapFraction
+}
+
+/**
+ * Pure-JVM configuration for landscape split keyboard sizing and duplicate-field placement.
+ * Keeps safe bounds centralized in `:layouts` so UI components never hardcode magic scale values.
+ */
+data class SplitLayoutConfig(
+    /** Scales left/right half widths; smaller values free more central space for the duplicate slot. */
+    val halfWidthScale: Float = DEFAULT_HALF_WIDTH_SCALE,
+    /** Scales key row & center slot height in landscape split mode. */
+    val heightScale: Float = DEFAULT_HEIGHT_SCALE,
+    /** Where the landscape duplicate field is placed: TOP_BAR, CENTER_SLOT, or AUTO by center width. */
+    val duplicatePlacement: SplitDuplicatePlacement = DEFAULT_PLACEMENT,
+    /** Minimum center gap width in dp required by AUTO mode to place the duplicate in the center slot. */
+    val minCenterSlotWidthDp: Float = DEFAULT_MIN_CENTER_SLOT_WIDTH_DP,
+) {
+    init {
+        require(halfWidthScale.isFinite() && halfWidthScale in MIN_HALF_WIDTH_SCALE..MAX_HALF_WIDTH_SCALE) {
+            "halfWidthScale must be in $MIN_HALF_WIDTH_SCALE..$MAX_HALF_WIDTH_SCALE, got $halfWidthScale"
+        }
+        require(heightScale.isFinite() && heightScale in MIN_HEIGHT_SCALE..MAX_HEIGHT_SCALE) {
+            "heightScale must be in $MIN_HEIGHT_SCALE..$MAX_HEIGHT_SCALE, got $heightScale"
+        }
+        require(minCenterSlotWidthDp.isFinite() && minCenterSlotWidthDp > 0f) {
+            "minCenterSlotWidthDp must be finite and > 0"
+        }
+    }
+
+    fun halfFraction(): Float = MAX_HALF_FRACTION * halfWidthScale
+
+    fun centerGapFraction(): Float = (1f - halfFraction() * 2f).coerceIn(MIN_CENTER_GAP_FRACTION, MAX_CENTER_GAP_FRACTION)
+
+    fun scaledKeyHeightDp(baseLandscapeKeyHeightDp: Float = BASE_LANDSCAPE_KEY_HEIGHT_DP): Float =
+        baseLandscapeKeyHeightDp * heightScale
+
+    fun computeGeometry(
+        containerWidthDp: Float,
+        baseLandscapeKeyHeightDp: Float = BASE_LANDSCAPE_KEY_HEIGHT_DP,
+    ): SplitGeometry {
+        val safeWidth = if (containerWidthDp.isFinite() && containerWidthDp > 0f) containerWidthDp else 0f
+        val half = halfFraction()
+        val gap = (1f - half * 2f).coerceAtLeast(MIN_CENTER_GAP_FRACTION)
+        val gapWidthDp = safeWidth * gap
+        val placement = when (duplicatePlacement) {
+            SplitDuplicatePlacement.TOP_BAR -> ResolvedDuplicatePlacement.TOP_BAR
+            SplitDuplicatePlacement.CENTER_SLOT -> ResolvedDuplicatePlacement.CENTER_SLOT
+            SplitDuplicatePlacement.AUTO -> if (gapWidthDp >= minCenterSlotWidthDp) {
+                ResolvedDuplicatePlacement.CENTER_SLOT
+            } else {
+                ResolvedDuplicatePlacement.TOP_BAR
+            }
+        }
+        return SplitGeometry(
+            halfFraction = half,
+            centerGapFraction = gap,
+            centerGapWidthDp = gapWidthDp,
+            scaledKeyHeightDp = scaledKeyHeightDp(baseLandscapeKeyHeightDp),
+            resolvedPlacement = placement,
+        )
+    }
+
+    companion object {
+        const val MIN_HALF_WIDTH_SCALE: Float = 0.55f
+        const val MAX_HALF_WIDTH_SCALE: Float = 1.00f
+        const val DEFAULT_HALF_WIDTH_SCALE: Float = 0.78f
+
+        const val MIN_HEIGHT_SCALE: Float = 0.85f
+        const val MAX_HEIGHT_SCALE: Float = 1.35f
+        const val DEFAULT_HEIGHT_SCALE: Float = 1.10f
+
+        const val MAX_HALF_FRACTION: Float = 0.44f
+        const val MIN_CENTER_GAP_FRACTION: Float = 0.12f
+        const val MAX_CENTER_GAP_FRACTION: Float = 0.55f
+        const val BASE_LANDSCAPE_KEY_HEIGHT_DP: Float = 42f
+        const val DEFAULT_MIN_CENTER_SLOT_WIDTH_DP: Float = 120f
+
+        val DEFAULT_PLACEMENT: SplitDuplicatePlacement = SplitDuplicatePlacement.CENTER_SLOT
+        val DEFAULT: SplitLayoutConfig = SplitLayoutConfig()
+
+        fun clampHalfWidthScale(value: Float): Float =
+            if (value.isFinite()) value.coerceIn(MIN_HALF_WIDTH_SCALE, MAX_HALF_WIDTH_SCALE)
+            else DEFAULT_HALF_WIDTH_SCALE
+
+        fun clampHeightScale(value: Float): Float =
+            if (value.isFinite()) value.coerceIn(MIN_HEIGHT_SCALE, MAX_HEIGHT_SCALE)
+            else DEFAULT_HEIGHT_SCALE
+
+        fun sanitized(
+            halfWidthScale: Float = DEFAULT_HALF_WIDTH_SCALE,
+            heightScale: Float = DEFAULT_HEIGHT_SCALE,
+            duplicatePlacement: SplitDuplicatePlacement = DEFAULT_PLACEMENT,
+            minCenterSlotWidthDp: Float = DEFAULT_MIN_CENTER_SLOT_WIDTH_DP,
+        ): SplitLayoutConfig {
+            val safeMinWidth = if (minCenterSlotWidthDp.isFinite() && minCenterSlotWidthDp > 0f) {
+                minCenterSlotWidthDp
+            } else {
+                DEFAULT_MIN_CENTER_SLOT_WIDTH_DP
+            }
+            return SplitLayoutConfig(
+                halfWidthScale = clampHalfWidthScale(halfWidthScale),
+                heightScale = clampHeightScale(heightScale),
+                duplicatePlacement = duplicatePlacement,
+                minCenterSlotWidthDp = safeMinWidth,
+            )
+        }
+    }
+}

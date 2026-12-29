@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import dev.tyctyc.hardware.HardwareProfile
 import dev.tyctyc.hardware.HardwareProfileLoader
 import dev.tyctyc.layouts.LayoutId
+import dev.tyctyc.layouts.SplitDuplicatePlacement
+import dev.tyctyc.layouts.SplitLayoutConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,10 +16,27 @@ data class ImeSettings(
     val autoHideOnHardwareKeyboard: Boolean = true,
     val landscapeSplitEnabled: Boolean = true,
     val fieldDuplicateEnabled: Boolean = true,
-    val splitGapFraction: Float = 0.24f,
+    val splitHalfWidthScale: Float = SplitLayoutConfig.DEFAULT_HALF_WIDTH_SCALE,
+    val splitHeightScale: Float = SplitLayoutConfig.DEFAULT_HEIGHT_SCALE,
+    val splitDuplicatePlacement: SplitDuplicatePlacement = SplitLayoutConfig.DEFAULT_PLACEMENT,
     val hardwareProfileJson: String = HardwareProfileLoader.toJson(HardwareProfile.DEFAULT),
     val hostFlagSecureActive: Boolean = false,
-)
+) {
+    val splitLayoutConfig: SplitLayoutConfig
+        get() = SplitLayoutConfig.sanitized(
+            halfWidthScale = splitHalfWidthScale,
+            heightScale = splitHeightScale,
+            duplicatePlacement = splitDuplicatePlacement,
+        )
+
+    val splitGapFraction: Float
+        get() = splitLayoutConfig.centerGapFraction()
+
+    fun sanitized(): ImeSettings = copy(
+        splitHalfWidthScale = SplitLayoutConfig.clampHalfWidthScale(splitHalfWidthScale),
+        splitHeightScale = SplitLayoutConfig.clampHeightScale(splitHeightScale),
+    )
+}
 
 /**
  * Lightweight SharedPreferences-backed settings shared across `:ime` and `:app`.
@@ -29,7 +48,9 @@ object ImeSettingsStore {
     private const val KEY_AUTO_HIDE_HW = "auto_hide_hw"
     private const val KEY_LANDSCAPE_SPLIT = "landscape_split"
     private const val KEY_FIELD_DUPLICATE = "field_duplicate"
-    private const val KEY_SPLIT_GAP = "split_gap"
+    private const val KEY_SPLIT_HALF_WIDTH_SCALE = "split_half_width_scale"
+    private const val KEY_SPLIT_HEIGHT_SCALE = "split_height_scale"
+    private const val KEY_SPLIT_DUPLICATE_PLACEMENT = "split_duplicate_placement"
     private const val KEY_HW_PROFILE_JSON = "hw_profile_json"
 
     @Volatile
@@ -49,14 +70,16 @@ object ImeSettingsStore {
     }
 
     fun update(transform: (ImeSettings) -> ImeSettings) {
-        val next = transform(_settings.value)
+        val next = transform(_settings.value).sanitized()
         _settings.value = next
         prefs?.edit()?.apply {
             putString(KEY_ACTIVE_LAYOUT, next.activeLayout.code)
             putBoolean(KEY_AUTO_HIDE_HW, next.autoHideOnHardwareKeyboard)
             putBoolean(KEY_LANDSCAPE_SPLIT, next.landscapeSplitEnabled)
             putBoolean(KEY_FIELD_DUPLICATE, next.fieldDuplicateEnabled)
-            putFloat(KEY_SPLIT_GAP, next.splitGapFraction)
+            putFloat(KEY_SPLIT_HALF_WIDTH_SCALE, next.splitHalfWidthScale)
+            putFloat(KEY_SPLIT_HEIGHT_SCALE, next.splitHeightScale)
+            putString(KEY_SPLIT_DUPLICATE_PLACEMENT, next.splitDuplicatePlacement.code)
             putString(KEY_HW_PROFILE_JSON, next.hardwareProfileJson)
             apply()
         }
@@ -71,14 +94,19 @@ object ImeSettingsStore {
         val layout = sp.getString(KEY_ACTIVE_LAYOUT, null)
             ?.let { LayoutId.fromCode(it) }
             ?: default.activeLayout
+        val placement = SplitDuplicatePlacement.fromCode(
+            sp.getString(KEY_SPLIT_DUPLICATE_PLACEMENT, null),
+        ) ?: default.splitDuplicatePlacement
         return ImeSettings(
             activeLayout = layout,
             autoHideOnHardwareKeyboard = sp.getBoolean(KEY_AUTO_HIDE_HW, default.autoHideOnHardwareKeyboard),
             landscapeSplitEnabled = sp.getBoolean(KEY_LANDSCAPE_SPLIT, default.landscapeSplitEnabled),
             fieldDuplicateEnabled = sp.getBoolean(KEY_FIELD_DUPLICATE, default.fieldDuplicateEnabled),
-            splitGapFraction = sp.getFloat(KEY_SPLIT_GAP, default.splitGapFraction).coerceIn(0.10f, 0.45f),
+            splitHalfWidthScale = sp.getFloat(KEY_SPLIT_HALF_WIDTH_SCALE, default.splitHalfWidthScale),
+            splitHeightScale = sp.getFloat(KEY_SPLIT_HEIGHT_SCALE, default.splitHeightScale),
+            splitDuplicatePlacement = placement,
             hardwareProfileJson = sp.getString(KEY_HW_PROFILE_JSON, null) ?: default.hardwareProfileJson,
             hostFlagSecureActive = _settings.value.hostFlagSecureActive,
-        )
+        ).sanitized()
     }
 }

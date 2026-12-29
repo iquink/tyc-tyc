@@ -130,7 +130,7 @@ class TycInputMethodService :
                     fieldPreviewText = if (sensitiveNow) "" else fieldDuplicateState.text,
                     fieldDuplicateState = if (sensitiveNow) FieldDuplicateState.EMPTY else fieldDuplicateState,
                     selectionModeActive = !sensitiveNow && selectionModeActive,
-                    splitGapFraction = settings.splitGapFraction,
+                    splitLayoutConfig = settings.splitLayoutConfig,
                     bottomNavInsetPx = portraitBottomNavInsetPx,
                     touchFeel = touchFeelConfig,
                     onKeyAction = ::handleSoftKeyAction,

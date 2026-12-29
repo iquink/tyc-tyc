@@ -123,11 +123,39 @@ class ImeInsetsCalculatorTest {
             windowHeightPx = 1080,
             fallbackContentTopPx = 560,
             hasValidSplitRects = true,
+            hasValidDuplicateRect = false,
         )
 
         assertEquals(560, computed.contentTopInsets)
         assertEquals(560, computed.visibleTopInsets)
         assertEquals(TouchableMode.SPLIT_REGION, computed.touchableMode)
+        assertEquals(false, computed.includeDuplicateInSplitRegion)
+        assertNull(computed.portraitTouchableBottomPx)
+    }
+
+    @Test
+    fun `split landscape mode includes center duplicate slot in SPLIT_REGION when visible`() {
+        val bounds = KeyboardInsetsBounds(
+            contentTopPx = 500,
+            contentBottomPx = 1080,
+            totalHeightPx = 580,
+            windowWidthPx = 2400,
+            bottomNavInsetPx = 0,
+            isSplitMode = true,
+        )
+
+        val computed = ImeInsetsCalculator.compute(
+            bounds = bounds,
+            windowHeightPx = 1080,
+            fallbackContentTopPx = 500,
+            hasValidSplitRects = true,
+            hasValidDuplicateRect = true,
+        )
+
+        assertEquals(500, computed.contentTopInsets)
+        assertEquals(500, computed.visibleTopInsets)
+        assertEquals(TouchableMode.SPLIT_REGION, computed.touchableMode)
+        assertEquals(true, computed.includeDuplicateInSplitRegion)
         assertNull(computed.portraitTouchableBottomPx)
     }
 }

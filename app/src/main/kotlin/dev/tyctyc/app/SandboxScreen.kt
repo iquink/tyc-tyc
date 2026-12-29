@@ -23,6 +23,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -57,7 +58,10 @@ import dev.tyctyc.ime.SelectionActionHelper
 import dev.tyctyc.ime.Utf16TextUtils
 import dev.tyctyc.ime.ui.KeyboardView
 import dev.tyctyc.layouts.KeyAction
+import dev.tyctyc.layouts.SplitDuplicatePlacement
+import dev.tyctyc.layouts.SplitLayoutConfig
 import dev.tyctyc.layouts.TouchFeelConfig
+import kotlin.math.roundToInt
 
 @Composable
 fun SandboxScreen(
@@ -238,8 +242,99 @@ fun SandboxScreen(
                 )
 
                 Spacer(Modifier.height(4.dp))
+
+                // Live split scaling sliders & duplicate placement switcher directly above the preview
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF14181D))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Масштаб сплита и дубликат",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFD0D7DE),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                ImeSettingsStore.update {
+                                    it.copy(
+                                        splitHalfWidthScale = SplitLayoutConfig.DEFAULT_HALF_WIDTH_SCALE,
+                                        splitHeightScale = SplitLayoutConfig.DEFAULT_HEIGHT_SCALE,
+                                        splitDuplicatePlacement = SplitLayoutConfig.DEFAULT_PLACEMENT,
+                                    )
+                                }
+                            },
+                        ) {
+                            Text("Сброс", fontSize = 11.sp)
+                        }
+                    }
+
+                    Text(
+                        text = "Ширина половин: ${(settings.splitHalfWidthScale * 100).roundToInt()}%  •  центр: ${(settings.splitGapFraction * 100).roundToInt()}%",
+                        fontSize = 11.sp,
+                        color = Color(0xFFAEB6C2),
+                    )
+                    Slider(
+                        value = settings.splitHalfWidthScale,
+                        onValueChange = { scale ->
+                            ImeSettingsStore.update { it.copy(splitHalfWidthScale = scale) }
+                        },
+                        valueRange = SplitLayoutConfig.MIN_HALF_WIDTH_SCALE..SplitLayoutConfig.MAX_HALF_WIDTH_SCALE,
+                    )
+
+                    Text(
+                        text = "Высота сплита: ${(settings.splitHeightScale * 100).roundToInt()}%",
+                        fontSize = 11.sp,
+                        color = Color(0xFFAEB6C2),
+                    )
+                    Slider(
+                        value = settings.splitHeightScale,
+                        onValueChange = { scale ->
+                            ImeSettingsStore.update { it.copy(splitHeightScale = scale) }
+                        },
+                        valueRange = SplitLayoutConfig.MIN_HEIGHT_SCALE..SplitLayoutConfig.MAX_HEIGHT_SCALE,
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SplitDuplicatePlacement.entries.forEach { placement ->
+                            val selected = settings.splitDuplicatePlacement == placement
+                            if (selected) {
+                                Button(
+                                    onClick = {},
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(placement.shortLabel, fontSize = 11.sp, maxLines = 1)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        ImeSettingsStore.update {
+                                            it.copy(splitDuplicatePlacement = placement)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(placement.shortLabel, fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Text(
-                    text = "Предпросмотр клавиатуры (${if (simulateLandscape) "Landscape" else "Portrait"}, раскладка ${settings.activeLayout.shortLabel}):",
+                    text = "Предпросмотр клавиатуры (${if (simulateLandscape) "Landscape" else "Portrait"}, раскладка ${settings.activeLayout.shortLabel}, дубликат: ${settings.splitDuplicatePlacement.shortLabel}):",
                     fontSize = 12.sp,
                     color = Color(0xFFAEB6C2),
                 )
@@ -350,7 +445,7 @@ fun SandboxScreen(
                         fieldPreviewText = simDuplicateState.text,
                         fieldDuplicateState = simDuplicateState,
                         selectionModeActive = !sensitiveNow && simSelectionMode,
-                        splitGapFraction = settings.splitGapFraction,
+                        splitLayoutConfig = settings.splitLayoutConfig,
                         touchFeel = TouchFeelConfig.DEFAULT,
                         onMoveCursorLeft = { moveNormalCaretBySteps(-1) },
                         onMoveCursorRight = { moveNormalCaretBySteps(1) },

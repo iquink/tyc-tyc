@@ -14,15 +14,20 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,7 +67,9 @@ import dev.tyctyc.layouts.KeySpec
 import dev.tyctyc.layouts.KeyboardLayout
 import dev.tyctyc.layouts.LayoutId
 import dev.tyctyc.layouts.LayoutsRegistry
+import dev.tyctyc.layouts.ResolvedDuplicatePlacement
 import dev.tyctyc.layouts.SplitKeyRow
+import dev.tyctyc.layouts.SplitLayoutConfig
 import dev.tyctyc.layouts.TouchFeelConfig
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -103,7 +110,8 @@ fun KeyboardView(
     fieldPreviewText: String,
     fieldDuplicateState: FieldDuplicateState? = null,
     selectionModeActive: Boolean = false,
-    splitGapFraction: Float = 0.24f,
+    splitLayoutConfig: SplitLayoutConfig = SplitLayoutConfig.DEFAULT,
+    splitGapFraction: Float? = null,
     bottomNavInsetPx: Int = 0,
     touchFeel: TouchFeelConfig = TouchFeelConfig.DEFAULT,
     onKeyAction: (KeyAction) -> Unit,
@@ -123,7 +131,7 @@ fun KeyboardView(
 ) {
     val layout: KeyboardLayout = remember(layoutId) { LayoutsRegistry.get(layoutId) }
     val showSplit = isLandscape && splitEnabled
-    // Hard security rule (AGENTS.md): never render duplicate/preview bar or cursor on passwords or FLAG_SECURE.
+    // Hard security rule (AGENTS.md): never render duplicate/preview bar or center window on passwords or FLAG_SECURE.
     val showDuplicateBar = showSplit && fieldDuplicateEnabled && !isSensitiveInput
     val resolvedDuplicateState = if (isSensitiveInput) {
         FieldDuplicateState.EMPTY
@@ -166,9 +174,7 @@ fun KeyboardView(
         )
     }
 
-    val keyHeight = if (isLandscape) 42.dp else 48.dp
-
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .background(if (showSplit) Color.Transparent else KeyboardBg)
@@ -181,118 +187,507 @@ fun KeyboardView(
                 publishBounds()
             },
     ) {
-        if (showDuplicateBar) {
-            FieldDuplicateBar(
-                layoutId = layoutId,
-                state = resolvedDuplicateState,
-                isSensitiveInput = isSensitiveInput,
-                selectionModeActive = selectionModeActive || shifted,
-                selectionToggleLit = selectionModeActive,
-                touchFeel = touchFeel,
-                onMoveCursorLeft = onMoveCursorLeft,
-                onMoveCursorRight = onMoveCursorRight,
-                onScrubCursorSteps = onScrubCursorSteps,
-                onScrubStateChanged = onScrubStateChanged,
-                onToggleSelectionMode = onToggleSelectionMode,
-                onCopySelection = onCopySelection,
-                onCutSelection = onCutSelection,
-                onDeleteSelection = onDeleteSelection,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { coords ->
-                        duplicateRect = coords.toAndroidRect()
-                        publishBounds()
-                    },
-            )
+        val splitGeometry = remember(splitLayoutConfig, maxWidth) {
+            splitLayoutConfig.computeGeometry(containerWidthDp = maxWidth.value)
+        }
+        val effectiveGapFraction = splitGapFraction?.coerceIn(0.10f, 0.55f) ?: splitGeometry.centerGapFraction
+        val effectiveHalfFraction = if (splitGapFraction != null) {
+            (1f - effectiveGapFraction) / 2f
+        } else {
+            splitGeometry.halfFraction
+        }
+        val showTopDuplicate = showDuplicateBar && splitGeometry.resolvedPlacement == ResolvedDuplicatePlacement.TOP_BAR
+        val showCenterDuplicate = showDuplicateBar && splitGeometry.resolvedPlacement == ResolvedDuplicatePlacement.CENTER_SLOT
+        val keyHeight = when {
+            showSplit -> splitGeometry.scaledKeyHeightDp.dp
+            isLandscape -> SplitLayoutConfig.BASE_LANDSCAPE_KEY_HEIGHT_DP.dp
+            else -> 48.dp
         }
 
-        if (showSplit) {
-            val clampedGap = splitGapFraction.coerceIn(0.10f, 0.45f)
-            val halfWeight = (1f - clampedGap) / 2f
-            val splitRows: List<SplitKeyRow> = remember(layout, symbolsActive) {
-                layout.splitRows(symbolsActive)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                SplitKeyboardHalf(
-                    rows = splitRows.map { it.left },
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (showTopDuplicate) {
+                FieldDuplicateBar(
                     layoutId = layoutId,
-                    shifted = shifted,
-                    symbolsActive = symbolsActive,
-                    keyHeight = keyHeight,
+                    state = resolvedDuplicateState,
+                    isSensitiveInput = isSensitiveInput,
+                    selectionModeActive = selectionModeActive || shifted,
+                    selectionToggleLit = selectionModeActive,
                     touchFeel = touchFeel,
-                    onKeyAction = onKeyAction,
+                    onMoveCursorLeft = onMoveCursorLeft,
+                    onMoveCursorRight = onMoveCursorRight,
+                    onScrubCursorSteps = onScrubCursorSteps,
+                    onScrubStateChanged = onScrubStateChanged,
+                    onToggleSelectionMode = onToggleSelectionMode,
+                    onCopySelection = onCopySelection,
+                    onCutSelection = onCutSelection,
+                    onDeleteSelection = onDeleteSelection,
                     modifier = Modifier
-                        .weight(halfWeight)
-                        .clip(RoundedCornerShape(topEnd = 12.dp))
-                        .background(KeyboardBg)
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .fillMaxWidth()
                         .onGloballyPositioned { coords ->
-                            leftHalfRect = coords.toAndroidRect()
-                            publishBounds()
-                        },
-                )
-
-                Spacer(modifier = Modifier.weight(clampedGap))
-
-                SplitKeyboardHalf(
-                    rows = splitRows.map { it.right },
-                    layoutId = layoutId,
-                    shifted = shifted,
-                    symbolsActive = symbolsActive,
-                    keyHeight = keyHeight,
-                    touchFeel = touchFeel,
-                    onKeyAction = onKeyAction,
-                    modifier = Modifier
-                        .weight(halfWeight)
-                        .clip(RoundedCornerShape(topStart = 12.dp))
-                        .background(KeyboardBg)
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
-                        .onGloballyPositioned { coords ->
-                            rightHalfRect = coords.toAndroidRect()
+                            duplicateRect = coords.toAndroidRect()
                             publishBounds()
                         },
                 )
             }
-        } else {
-            val activeRows: List<KeyRow> = remember(layout, symbolsActive) {
-                layout.activeRows(symbolsActive)
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(KeyboardBg)
-                    .padding(
-                        start = 4.dp,
-                        end = 4.dp,
-                        top = 6.dp,
-                        bottom = 6.dp + portraitBottomNavPadding,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                activeRows.forEach { row ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        row.keys.forEach { keySpec ->
-                            KeyCapButton(
-                                keySpec = keySpec,
+
+            if (showSplit) {
+                val splitRows: List<SplitKeyRow> = remember(layout, symbolsActive) {
+                    layout.splitRows(symbolsActive)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    SplitKeyboardHalf(
+                        rows = splitRows.map { it.left },
+                        layoutId = layoutId,
+                        shifted = shifted,
+                        symbolsActive = symbolsActive,
+                        keyHeight = keyHeight,
+                        touchFeel = touchFeel,
+                        onKeyAction = onKeyAction,
+                        modifier = Modifier
+                            .weight(effectiveHalfFraction)
+                            .clip(RoundedCornerShape(topEnd = 12.dp))
+                            .background(KeyboardBg)
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .onGloballyPositioned { coords ->
+                                leftHalfRect = coords.toAndroidRect()
+                                publishBounds()
+                            },
+                    )
+
+                    if (showCenterDuplicate) {
+                        Box(
+                            modifier = Modifier
+                                .weight(effectiveGapFraction)
+                                .fillMaxHeight()
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            CenterFieldDuplicateSlot(
                                 layoutId = layoutId,
-                                shifted = shifted,
-                                symbolsActive = symbolsActive,
-                                keyHeight = keyHeight,
+                                state = resolvedDuplicateState,
+                                isSensitiveInput = isSensitiveInput,
+                                selectionModeActive = selectionModeActive || shifted,
+                                selectionToggleLit = selectionModeActive,
                                 touchFeel = touchFeel,
-                                onKeyAction = onKeyAction,
-                                modifier = Modifier.weight(keySpec.weight),
+                                onMoveCursorLeft = onMoveCursorLeft,
+                                onMoveCursorRight = onMoveCursorRight,
+                                onScrubCursorSteps = onScrubCursorSteps,
+                                onScrubStateChanged = onScrubStateChanged,
+                                onToggleSelectionMode = onToggleSelectionMode,
+                                onCopySelection = onCopySelection,
+                                onCutSelection = onCutSelection,
+                                onDeleteSelection = onDeleteSelection,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .onGloballyPositioned { coords ->
+                                        duplicateRect = coords.toAndroidRect()
+                                        publishBounds()
+                                    },
                             )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(effectiveGapFraction))
+                    }
+
+                    SplitKeyboardHalf(
+                        rows = splitRows.map { it.right },
+                        layoutId = layoutId,
+                        shifted = shifted,
+                        symbolsActive = symbolsActive,
+                        keyHeight = keyHeight,
+                        touchFeel = touchFeel,
+                        onKeyAction = onKeyAction,
+                        modifier = Modifier
+                            .weight(effectiveHalfFraction)
+                            .clip(RoundedCornerShape(topStart = 12.dp))
+                            .background(KeyboardBg)
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .onGloballyPositioned { coords ->
+                                rightHalfRect = coords.toAndroidRect()
+                                publishBounds()
+                            },
+                    )
+                }
+            } else {
+                val activeRows: List<KeyRow> = remember(layout, symbolsActive) {
+                    layout.activeRows(symbolsActive)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(KeyboardBg)
+                        .padding(
+                            start = 4.dp,
+                            end = 4.dp,
+                            top = 6.dp,
+                            bottom = 6.dp + portraitBottomNavPadding,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    activeRows.forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            row.keys.forEach { keySpec ->
+                                KeyCapButton(
+                                    keySpec = keySpec,
+                                    layoutId = layoutId,
+                                    shifted = shifted,
+                                    symbolsActive = symbolsActive,
+                                    keyHeight = keyHeight,
+                                    touchFeel = touchFeel,
+                                    onKeyAction = onKeyAction,
+                                    modifier = Modifier.weight(keySpec.weight),
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Multi-line vertically scrollable duplicate field rendered inside the center split slot
+ * between the left and right keyboard halves.
+ * Supports caret display, selection highlight, horizontal scrubbing (yielding to vertical scroll),
+ * SEL anchor toggle, ←/→ navigation, and COPY/CUT/DEL actions when selection is active.
+ */
+@Composable
+private fun CenterFieldDuplicateSlot(
+    layoutId: LayoutId,
+    state: FieldDuplicateState,
+    isSensitiveInput: Boolean,
+    selectionModeActive: Boolean,
+    selectionToggleLit: Boolean,
+    touchFeel: TouchFeelConfig,
+    onMoveCursorLeft: () -> Unit,
+    onMoveCursorRight: () -> Unit,
+    onScrubCursorSteps: (Int) -> Unit,
+    onScrubStateChanged: (Boolean) -> Unit,
+    onToggleSelectionMode: () -> Unit,
+    onCopySelection: () -> Unit,
+    onCutSelection: () -> Unit,
+    onDeleteSelection: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (isSensitiveInput) return
+
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val verticalScrollState = rememberScrollState()
+    val currentTouchFeel by rememberUpdatedState(touchFeel)
+    val currentOnScrubSteps by rememberUpdatedState(onScrubCursorSteps)
+    val currentOnScrubStateChanged by rememberUpdatedState(onScrubStateChanged)
+
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var caretVisible by remember { mutableStateOf(true) }
+    var isScrubbing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.text, state.selectionStart, state.selectionEnd, isScrubbing, selectionModeActive) {
+        caretVisible = true
+        if (isScrubbing || state.hasSelectionRange) return@LaunchedEffect
+        while (true) {
+            delay(530L)
+            caretVisible = !caretVisible
+        }
+    }
+
+    // Keep the active caret / selection edge scrolled into view vertically inside the center slot.
+    LaunchedEffect(state.text, state.selectionStart, state.selectionEnd, textLayoutResult) {
+        val layout = textLayoutResult ?: return@LaunchedEffect
+        val safeIdx = state.caretIndex.coerceIn(0, state.text.length)
+        val cursorY = layout.getCursorRect(safeIdx).top.toInt()
+        val targetScroll = (cursorY - 24).coerceAtLeast(0).coerceAtMost(verticalScrollState.maxValue)
+        verticalScrollState.scrollTo(targetScroll)
+    }
+
+    val annotatedPreview = remember(
+        state.text,
+        state.selectionStart,
+        state.selectionEnd,
+        state.hasComposing,
+        state.composingStart,
+        state.composingEnd,
+    ) {
+        buildAnnotatedString {
+            append(state.text)
+            if (state.hasSelectionRange) {
+                addStyle(
+                    style = SpanStyle(background = DuplicateSelectionBg),
+                    start = state.normalizedSelectionStart,
+                    end = state.normalizedSelectionEnd,
+                )
+            }
+            val compRange = state.validComposingRange
+            if (compRange != null) {
+                addStyle(
+                    style = SpanStyle(textDecoration = TextDecoration.Underline),
+                    start = compRange.first,
+                    end = compRange.last + 1,
+                )
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isScrubbing) DuplicateBarScrubBg else DuplicateBarBg)
+            .border(
+                width = 1.dp,
+                color = if (isScrubbing || selectionModeActive) DuplicateScrubBorderColor else Color(0xFF333942),
+                shape = RoundedCornerShape(12.dp),
+            )
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        // Compact header badges
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = layoutId.shortLabel,
+                color = KeyBgActiveShift,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            if (isScrubbing) {
+                Text(
+                    text = "↔",
+                    color = DuplicateCaretColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            if (state.hasSelectionRange) {
+                Text(
+                    text = "${state.selectedCodePointCount}",
+                    color = DuplicateTextColor,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(DuplicateSelectionBadgeBg)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+            if (state.hasComposing) {
+                Text(
+                    text = "CMP",
+                    color = DuplicateTextColor,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(DuplicateComposingBadgeBg)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+        }
+
+        // Vertically scrollable multi-line preview with horizontal cursor scrubbing
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (isScrubbing) Color(0x22669DF6) else Color(0xFF171A1E))
+                .pointerInput(Unit) {
+                    val stepPx = with(density) { DuplicateScrubStepDp.toPx() }
+                    val activationSlopPx = viewConfiguration.touchSlop.coerceAtMost(stepPx)
+                    val accumulator = CursorScrubAccumulator(stepPx = stepPx)
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val tf = currentTouchFeel
+                        val verticalCancelPx = with(density) { tf.cancelSlopDp.dp.toPx() }
+                        var prevX = down.position.x
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var active = false
+                        var pendingSteps = 0
+                        var lastFlushMs = 0L
+                        accumulator.reset()
+
+                        fun flushStepsIfNeeded(force: Boolean) {
+                            if (pendingSteps == 0) return
+                            val now = SystemClock.uptimeMillis()
+                            if (force || !tf.isWithinDebounceWindow(lastFlushMs, now)) {
+                                val batch = pendingSteps
+                                pendingSteps = 0
+                                lastFlushMs = now
+                                performScrubStepHaptic(context, tf)
+                                currentOnScrubSteps(batch)
+                            }
+                        }
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+
+                                val dx = change.position.x - prevX
+                                prevX = change.position.x
+                                totalDx = change.position.x - down.position.x
+                                totalDy = change.position.y - down.position.y
+
+                                if (!active) {
+                                    // Yield cleanly to verticalScroll when user drags vertically.
+                                    if (abs(totalDy) > activationSlopPx && abs(totalDy) > abs(totalDx)) {
+                                        break
+                                    }
+                                    if (abs(totalDx) >= activationSlopPx && abs(totalDx) > abs(totalDy)) {
+                                        active = true
+                                        isScrubbing = true
+                                        currentOnScrubStateChanged(true)
+                                        change.consume()
+                                        pendingSteps += accumulator.feedDelta(totalDx)
+                                        flushStepsIfNeeded(force = true)
+                                    }
+                                } else {
+                                    if (abs(totalDy) > verticalCancelPx) {
+                                        break
+                                    }
+                                    change.consume()
+                                    pendingSteps += accumulator.feedDelta(dx)
+                                    flushStepsIfNeeded(force = false)
+                                }
+                            }
+                        } finally {
+                            if (active) {
+                                flushStepsIfNeeded(force = true)
+                                isScrubbing = false
+                                currentOnScrubStateChanged(false)
+                            }
+                            accumulator.reset()
+                        }
+                    }
+                }
+                .verticalScroll(verticalScrollState)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            contentAlignment = Alignment.TopStart,
+        ) {
+            Text(
+                text = annotatedPreview,
+                color = DuplicateTextColor,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                softWrap = true,
+                onTextLayout = { textLayoutResult = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        val layout = textLayoutResult
+                        if (state.hasSelectionRange && layout != null) {
+                            val anchorStrokePx = 1.5.dp.toPx()
+                            val safeAnchor = state.anchorIndex.coerceIn(0, state.text.length)
+                            val anchorRect = layout.getCursorRect(safeAnchor)
+                            val anchorX = anchorRect.left.coerceIn(anchorStrokePx / 2f, size.width.coerceAtLeast(anchorStrokePx))
+                            drawLine(
+                                color = DuplicateAnchorColor,
+                                start = Offset(anchorX, anchorRect.top + 1.dp.toPx()),
+                                end = Offset(anchorX, (anchorRect.bottom - 1.dp.toPx()).coerceAtLeast(anchorRect.top + 5.dp.toPx())),
+                                strokeWidth = anchorStrokePx,
+                            )
+                        }
+                        if (caretVisible) {
+                            val strokePx = if (isScrubbing || state.hasSelectionRange) 2.5.dp.toPx() else 2.dp.toPx()
+                            val caretX: Float
+                            val caretTop: Float
+                            val caretBottom: Float
+                            if (layout != null) {
+                                val safeIdx = state.caretIndex.coerceIn(0, state.text.length)
+                                val rect = layout.getCursorRect(safeIdx)
+                                caretX = rect.left.coerceIn(strokePx / 2f, size.width.coerceAtLeast(strokePx))
+                                caretTop = rect.top + 1.dp.toPx()
+                                caretBottom = (rect.bottom - 1.dp.toPx()).coerceAtLeast(caretTop + 4.dp.toPx())
+                            } else {
+                                caretX = strokePx / 2f
+                                caretTop = 1.dp.toPx()
+                                caretBottom = 15.dp.toPx()
+                            }
+                            drawLine(
+                                color = DuplicateCaretColor,
+                                start = Offset(caretX, caretTop),
+                                end = Offset(caretX, caretBottom),
+                                strokeWidth = strokePx,
+                            )
+                        }
+                    },
+            )
+        }
+
+        // Selection actions (strictly visible only when selection active and non-sensitive)
+        if (state.hasSelectionRange && !isSensitiveInput) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                DuplicateActionButton(
+                    label = "COPY",
+                    width = 0.dp,
+                    baseBg = KeyBgAction,
+                    touchFeel = touchFeel,
+                    onClick = onCopySelection,
+                    modifier = Modifier.weight(1f),
+                )
+                DuplicateActionButton(
+                    label = "CUT",
+                    width = 0.dp,
+                    baseBg = KeyBgAction,
+                    touchFeel = touchFeel,
+                    onClick = onCutSelection,
+                    modifier = Modifier.weight(1f),
+                )
+                DuplicateActionButton(
+                    label = "DEL",
+                    width = 0.dp,
+                    baseBg = DuplicateActionDestructiveBg,
+                    touchFeel = touchFeel,
+                    onClick = onDeleteSelection,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // Compact navigation row: SEL | ← | →
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            SelectionModeToggleButton(
+                active = selectionToggleLit,
+                width = 0.dp,
+                touchFeel = touchFeel,
+                onToggle = onToggleSelectionMode,
+                modifier = Modifier.weight(1f),
+            )
+            CursorNavButton(
+                label = "←",
+                width = 0.dp,
+                touchFeel = touchFeel,
+                onStep = onMoveCursorLeft,
+                modifier = Modifier.weight(1f),
+            )
+            CursorNavButton(
+                label = "→",
+                width = 0.dp,
+                touchFeel = touchFeel,
+                onStep = onMoveCursorRight,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -626,7 +1021,7 @@ private fun DuplicateActionButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .width(width)
+            .then(if (width > 0.dp) Modifier.width(width) else Modifier)
             .height(26.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(if (pressed) KeyBgPressed else baseBg)
@@ -686,6 +1081,7 @@ private fun SelectionModeToggleButton(
     touchFeel: TouchFeelConfig,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    width: Dp = 34.dp,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -698,7 +1094,7 @@ private fun SelectionModeToggleButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .width(34.dp)
+            .then(if (width > 0.dp) Modifier.width(width) else Modifier)
             .height(26.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(
@@ -764,6 +1160,7 @@ private fun CursorNavButton(
     touchFeel: TouchFeelConfig,
     onStep: () -> Unit,
     modifier: Modifier = Modifier,
+    width: Dp = 34.dp,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -777,7 +1174,7 @@ private fun CursorNavButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .width(34.dp)
+            .then(if (width > 0.dp) Modifier.width(width) else Modifier)
             .height(26.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(if (pressed) KeyBgPressed else KeyBgAction)

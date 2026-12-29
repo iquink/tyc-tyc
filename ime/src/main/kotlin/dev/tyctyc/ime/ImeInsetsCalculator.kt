@@ -6,6 +6,10 @@ import android.inputmethodservice.InputMethodService
 
 /**
  * Measured IME UI bounds in window coordinates used to compute insets and touchableRegion.
+ *
+ * [duplicateBarRect] holds the active duplicate preview rectangle in either `TOP_BAR` or
+ * `CENTER_SLOT` placement, and is `null` whenever the duplicate is disabled or hidden by
+ * `SecurityPolicy` (so the empty center gap stays click-through).
  */
 data class KeyboardInsetsBounds(
     val contentTopPx: Int = 0,
@@ -28,6 +32,7 @@ data class ComputedImeInsets(
     val visibleTopInsets: Int,
     val touchableMode: TouchableMode,
     val portraitTouchableBottomPx: Int? = null,
+    val includeDuplicateInSplitRegion: Boolean = false,
 )
 
 enum class TouchableMode {
@@ -91,6 +96,7 @@ object ImeInsetsCalculator {
         windowHeightPx: Int,
         fallbackContentTopPx: Int,
         hasValidSplitRects: Boolean,
+        hasValidDuplicateRect: Boolean = false,
     ): ComputedImeInsets {
         val resolvedTop = when {
             bounds.totalHeightPx > 0 && bounds.contentTopPx > 0 -> bounds.contentTopPx
@@ -104,6 +110,7 @@ object ImeInsetsCalculator {
                 contentTopInsets = resolvedTop,
                 visibleTopInsets = resolvedTop,
                 touchableMode = TouchableMode.SPLIT_REGION,
+                includeDuplicateInSplitRegion = hasValidDuplicateRect,
             )
         }
 
@@ -139,15 +146,18 @@ object ImeInsetsCalculator {
     ) {
         val left = bounds.leftHalfRect
         val right = bounds.rightHalfRect
+        val dup = bounds.duplicateBarRect
         val hasValidSplitRects = bounds.isSplitMode &&
             left != null && !left.isEmpty &&
             right != null && !right.isEmpty
+        val hasValidDuplicateRect = dup != null && !dup.isEmpty
 
         val computed = compute(
             bounds = bounds,
             windowHeightPx = windowHeightPx,
             fallbackContentTopPx = outInsets.contentTopInsets,
             hasValidSplitRects = hasValidSplitRects,
+            hasValidDuplicateRect = hasValidDuplicateRect,
         )
 
         outInsets.contentTopInsets = computed.contentTopInsets
@@ -155,13 +165,13 @@ object ImeInsetsCalculator {
 
         when (computed.touchableMode) {
             TouchableMode.SPLIT_REGION -> {
-                // Keep split-gap pass-through touchableRegion intact (AGENTS.md anti-regression).
+                // Include left half, right half, and active duplicate window (top bar or center slot),
+                // leaving any empty gap outside keys and duplicate window click-through.
                 outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
                 val region = Region()
                 region.op(left!!, Region.Op.UNION)
                 region.op(right!!, Region.Op.UNION)
-                val dup = bounds.duplicateBarRect
-                if (dup != null && !dup.isEmpty) {
+                if (computed.includeDuplicateInSplitRegion && dup != null && !dup.isEmpty) {
                     region.op(dup, Region.Op.UNION)
                 }
                 outInsets.touchableRegion.set(region)
