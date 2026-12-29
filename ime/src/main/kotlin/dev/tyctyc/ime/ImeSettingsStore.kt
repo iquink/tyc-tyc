@@ -21,6 +21,8 @@ data class ImeSettings(
     val splitDuplicatePlacement: SplitDuplicatePlacement = SplitLayoutConfig.DEFAULT_PLACEMENT,
     val duplicateTextMode: DuplicateTextMode = DuplicateTextMode.WINDOWED,
     val duplicateWindowLimitChars: Int = FieldDuplicateSync.DEFAULT_WINDOW_LIMIT_CHARS,
+    val duplicateVisibleCharsLimit: Int = FieldDuplicateSync.DEFAULT_VISIBLE_CHARS_LIMIT,
+    val duplicateFontSizeSp: Float = FieldDuplicateSync.DEFAULT_FONT_SIZE_SP,
     val hardwareProfileJson: String = HardwareProfileLoader.toJson(HardwareProfile.DEFAULT),
     val hostFlagSecureActive: Boolean = false,
 ) {
@@ -38,6 +40,8 @@ data class ImeSettings(
         splitHalfWidthScale = SplitLayoutConfig.clampHalfWidthScale(splitHalfWidthScale),
         splitHeightScale = SplitLayoutConfig.clampHeightScale(splitHeightScale),
         duplicateWindowLimitChars = FieldDuplicateSync.clampWindowLimitChars(duplicateWindowLimitChars),
+        duplicateVisibleCharsLimit = FieldDuplicateSync.clampVisibleCharsLimit(duplicateVisibleCharsLimit),
+        duplicateFontSizeSp = FieldDuplicateSync.clampFontSizeSp(duplicateFontSizeSp),
     )
 }
 
@@ -56,6 +60,8 @@ object ImeSettingsStore {
     private const val KEY_SPLIT_DUPLICATE_PLACEMENT = "split_duplicate_placement"
     private const val KEY_DUPLICATE_TEXT_MODE = "duplicate_text_mode"
     private const val KEY_DUPLICATE_WINDOW_LIMIT_CHARS = "duplicate_window_limit_chars"
+    private const val KEY_DUPLICATE_VISIBLE_CHARS_LIMIT = "duplicate_visible_chars_limit"
+    private const val KEY_DUPLICATE_FONT_SIZE_SP = "duplicate_font_size_sp"
     private const val KEY_HW_PROFILE_JSON = "hw_profile_json"
 
     @Volatile
@@ -87,6 +93,8 @@ object ImeSettingsStore {
             putString(KEY_SPLIT_DUPLICATE_PLACEMENT, next.splitDuplicatePlacement.code)
             putString(KEY_DUPLICATE_TEXT_MODE, next.duplicateTextMode.code)
             putInt(KEY_DUPLICATE_WINDOW_LIMIT_CHARS, next.duplicateWindowLimitChars)
+            putInt(KEY_DUPLICATE_VISIBLE_CHARS_LIMIT, next.duplicateVisibleCharsLimit)
+            putFloat(KEY_DUPLICATE_FONT_SIZE_SP, next.duplicateFontSizeSp)
             putString(KEY_HW_PROFILE_JSON, next.hardwareProfileJson)
             apply()
         }
@@ -117,6 +125,8 @@ object ImeSettingsStore {
             splitDuplicatePlacement = placement,
             duplicateTextMode = textMode,
             duplicateWindowLimitChars = sp.getInt(KEY_DUPLICATE_WINDOW_LIMIT_CHARS, default.duplicateWindowLimitChars),
+            duplicateVisibleCharsLimit = sp.getInt(KEY_DUPLICATE_VISIBLE_CHARS_LIMIT, default.duplicateVisibleCharsLimit),
+            duplicateFontSizeSp = sp.getFloat(KEY_DUPLICATE_FONT_SIZE_SP, default.duplicateFontSizeSp),
             hardwareProfileJson = sp.getString(KEY_HW_PROFILE_JSON, null) ?: default.hardwareProfileJson,
             hostFlagSecureActive = _settings.value.hostFlagSecureActive,
         ).sanitized()

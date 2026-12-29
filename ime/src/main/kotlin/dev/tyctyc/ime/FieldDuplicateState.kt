@@ -127,8 +127,23 @@ object FieldDuplicateSync {
     const val DEFAULT_WINDOW_LIMIT_CHARS: Int = 450
     const val FULL_TEXT_MAX_CHARS: Int = 20_000
 
+    const val MIN_VISIBLE_CHARS_LIMIT: Int = 80
+    const val MAX_VISIBLE_CHARS_LIMIT: Int = 2000
+    const val DEFAULT_VISIBLE_CHARS_LIMIT: Int = 320
+
+    const val MIN_FONT_SIZE_SP: Float = 11f
+    const val MAX_FONT_SIZE_SP: Float = 22f
+    const val DEFAULT_FONT_SIZE_SP: Float = 13f
+
     fun clampWindowLimitChars(limitChars: Int): Int =
         limitChars.coerceIn(MIN_WINDOW_LIMIT_CHARS, MAX_WINDOW_LIMIT_CHARS)
+
+    fun clampVisibleCharsLimit(limitChars: Int): Int =
+        limitChars.coerceIn(MIN_VISIBLE_CHARS_LIMIT, MAX_VISIBLE_CHARS_LIMIT)
+
+    fun clampFontSizeSp(fontSizeSp: Float): Float =
+        if (fontSizeSp.isFinite()) fontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
+        else DEFAULT_FONT_SIZE_SP
 
     /**
      * Splits the clamped window character limit proportionally into `(beforeChars, afterChars)`
@@ -142,12 +157,35 @@ object FieldDuplicateSync {
     }
 
     /**
+     * Trims an already-loaded [FieldDuplicateState] down to [visibleCharsLimit] around its active
+     * caret/selection edge while keeping UTF-16 surrogate boundaries and composing offsets intact.
+     */
+    fun trimStateToVisibleLimit(
+        state: FieldDuplicateState,
+        visibleCharsLimit: Int,
+    ): FieldDuplicateState {
+        val clampedVisible = clampVisibleCharsLimit(visibleCharsLimit)
+        if (state.text.length <= clampedVisible) return state
+        return buildFromFullText(
+            fullText = state.text,
+            rawSelStart = state.selectionStart,
+            rawSelEnd = state.selectionEnd,
+            composingStart = state.composingStart,
+            composingEnd = state.composingEnd,
+            maxCodeUnits = clampedVisible,
+            isSensitive = false,
+        )
+    }
+
+    /**
      * Pure-JVM coordinator for loading a duplicate preview snapshot in either [DuplicateTextMode.WINDOWED]
      * or [DuplicateTextMode.FULL_TEXT] mode.
      *
      * - When [isSensitive] is true, returns [FieldDuplicateState.EMPTY] immediately without invoking readers.
      * - In [DuplicateTextMode.FULL_TEXT], attempts [readExtractedFullText] (capped safely at [FULL_TEXT_MAX_CHARS]),
      *   falling back seamlessly to [DuplicateTextMode.WINDOWED] if unavailable or if an exception occurs.
+     * - In [DuplicateTextMode.WINDOWED], respects [visibleCharsLimit] for the visible window while using
+     *   [windowLimitChars] (expanded if [visibleCharsLimit] is larger) for the IPC read budget.
      */
     fun loadSnapshot(
         mode: DuplicateTextMode,
@@ -157,12 +195,14 @@ object FieldDuplicateSync {
         composingStart: Int = -1,
         composingEnd: Int = -1,
         isSensitive: Boolean = false,
+        visibleCharsLimit: Int = windowLimitChars,
         readExtractedFullText: () -> String?,
         readSurrounding: (beforeChars: Int, afterChars: Int) -> Triple<CharSequence?, CharSequence?, CharSequence?>,
     ): FieldDuplicateState {
         if (isSensitive) return FieldDuplicateState.EMPTY
 
-        val clampedLimit = clampWindowLimitChars(windowLimitChars)
+        val clampedWindowLimit = clampWindowLimitChars(windowLimitChars)
+        val clampedVisibleLimit = clampVisibleCharsLimit(visibleCharsLimit)
 
         if (mode == DuplicateTextMode.FULL_TEXT) {
             val extracted = try {
@@ -184,7 +224,8 @@ object FieldDuplicateSync {
             // Seamless fallback to WINDOWED when full text snapshot is unavailable.
         }
 
-        val (beforeBudget, afterBudget) = computeWindowBudget(clampedLimit)
+        val loadBudget = clampWindowLimitChars(maxOf(clampedWindowLimit, clampedVisibleLimit))
+        val (beforeBudget, afterBudget) = computeWindowBudget(loadBudget)
         val surrounding = try {
             readSurrounding(beforeBudget, afterBudget)
         } catch (_: Throwable) {
@@ -192,7 +233,7 @@ object FieldDuplicateSync {
         }
         val (before, selected, after) = surrounding
         if (before != null || selected != null || after != null) {
-            return buildFromSurrounding(
+            val rawState = buildFromSurrounding(
                 before = before,
                 selected = selected,
                 after = after,
@@ -202,6 +243,7 @@ object FieldDuplicateSync {
                 composingEnd = composingEnd,
                 isSensitive = false,
             )
+            return trimStateToVisibleLimit(rawState, clampedVisibleLimit)
         }
 
         val fallbackExtracted = try {
@@ -215,7 +257,7 @@ object FieldDuplicateSync {
             rawSelEnd = rawSelEnd,
             composingStart = composingStart,
             composingEnd = composingEnd,
-            maxCodeUnits = clampedLimit,
+            maxCodeUnits = clampedVisibleLimit,
             isSensitive = false,
         )
     }
@@ -232,10 +274,11 @@ object FieldDuplicateSync {
         composingStart: Int = -1,
         composingEnd: Int = -1,
         isSensitive: Boolean = false,
+        visibleCharsLimit: Int = windowLimitChars,
     ): FieldDuplicateState {
         if (isSensitive) return FieldDuplicateState.EMPTY
         val effectiveLimit = when (mode) {
-            DuplicateTextMode.WINDOWED -> clampWindowLimitChars(windowLimitChars)
+            DuplicateTextMode.WINDOWED -> clampVisibleCharsLimit(visibleCharsLimit)
             DuplicateTextMode.FULL_TEXT -> FULL_TEXT_MAX_CHARS
         }
         return buildFromFullText(

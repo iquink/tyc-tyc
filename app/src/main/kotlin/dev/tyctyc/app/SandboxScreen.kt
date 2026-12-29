@@ -292,6 +292,8 @@ fun SandboxScreen(
                                         splitDuplicatePlacement = SplitLayoutConfig.DEFAULT_PLACEMENT,
                                         duplicateTextMode = DuplicateTextMode.WINDOWED,
                                         duplicateWindowLimitChars = FieldDuplicateSync.DEFAULT_WINDOW_LIMIT_CHARS,
+                                        duplicateVisibleCharsLimit = FieldDuplicateSync.DEFAULT_VISIBLE_CHARS_LIMIT,
+                                        duplicateFontSizeSp = FieldDuplicateSync.DEFAULT_FONT_SIZE_SP,
                                     )
                                 }
                             },
@@ -382,10 +384,24 @@ fun SandboxScreen(
                         }
                     }
 
+                    Text(
+                        text = "Размер текста дубликата: ${"%.1f".format(settings.duplicateFontSizeSp)} sp",
+                        fontSize = 11.sp,
+                        color = Color(0xFFAEB6C2),
+                    )
+                    Slider(
+                        value = settings.duplicateFontSizeSp,
+                        onValueChange = { raw ->
+                            val stepped = (raw * 2f).roundToInt() / 2f
+                            ImeSettingsStore.update { it.copy(duplicateFontSizeSp = stepped) }
+                        },
+                        valueRange = FieldDuplicateSync.MIN_FONT_SIZE_SP..FieldDuplicateSync.MAX_FONT_SIZE_SP,
+                    )
+
                     val isWindowedMode = settings.duplicateTextMode == DuplicateTextMode.WINDOWED
                     Text(
                         text = if (isWindowedMode) {
-                            "Лимит скользящего окна: ${settings.duplicateWindowLimitChars} симв."
+                            "Видимых символов (окно): ${settings.duplicateVisibleCharsLimit} симв."
                         } else {
                             "Режим «Весь текст» (безопасный потолок ${FieldDuplicateSync.FULL_TEXT_MAX_CHARS} симв.)"
                         },
@@ -394,13 +410,13 @@ fun SandboxScreen(
                     )
                     if (isWindowedMode) {
                         Slider(
-                            value = settings.duplicateWindowLimitChars.toFloat(),
+                            value = settings.duplicateVisibleCharsLimit.toFloat(),
                             onValueChange = { raw ->
                                 val stepped = ((raw / 10f).roundToInt() * 10)
-                                ImeSettingsStore.update { it.copy(duplicateWindowLimitChars = stepped) }
+                                ImeSettingsStore.update { it.copy(duplicateVisibleCharsLimit = stepped) }
                             },
-                            valueRange = FieldDuplicateSync.MIN_WINDOW_LIMIT_CHARS.toFloat()..
-                                FieldDuplicateSync.MAX_WINDOW_LIMIT_CHARS.toFloat(),
+                            valueRange = FieldDuplicateSync.MIN_VISIBLE_CHARS_LIMIT.toFloat()..
+                                FieldDuplicateSync.MAX_VISIBLE_CHARS_LIMIT.toFloat(),
                         )
                     }
                 }
@@ -418,6 +434,7 @@ fun SandboxScreen(
                         composingStart = comp?.start ?: -1,
                         composingEnd = comp?.end ?: -1,
                         isSensitive = false,
+                        visibleCharsLimit = settings.duplicateVisibleCharsLimit,
                     )
                 }
 
@@ -525,6 +542,7 @@ fun SandboxScreen(
                         fieldDuplicateState = simDuplicateState,
                         selectionModeActive = !sensitiveNow && simSelectionMode,
                         splitLayoutConfig = settings.splitLayoutConfig,
+                        duplicateFontSizeSp = settings.duplicateFontSizeSp,
                         touchFeel = TouchFeelConfig.DEFAULT,
                         onMoveCursorLeft = { moveNormalCaretBySteps(-1) },
                         onMoveCursorRight = { moveNormalCaretBySteps(1) },

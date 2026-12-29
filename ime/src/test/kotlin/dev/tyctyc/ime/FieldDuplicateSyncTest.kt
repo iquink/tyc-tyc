@@ -360,4 +360,93 @@ class FieldDuplicateSyncTest {
         assertFalse(extractedCalled)
         assertFalse(surroundingCalled)
     }
+
+    @Test
+    fun `clampFontSizeSp and clampVisibleCharsLimit enforce safe ranges and sanitize ImeSettings`() {
+        assertEquals(13f, FieldDuplicateSync.DEFAULT_FONT_SIZE_SP, 0.0001f)
+        assertEquals(11f, FieldDuplicateSync.clampFontSizeSp(4f), 0.0001f)
+        assertEquals(16.5f, FieldDuplicateSync.clampFontSizeSp(16.5f), 0.0001f)
+        assertEquals(22f, FieldDuplicateSync.clampFontSizeSp(40f), 0.0001f)
+        assertEquals(13f, FieldDuplicateSync.clampFontSizeSp(Float.NaN), 0.0001f)
+        assertEquals(13f, FieldDuplicateSync.clampFontSizeSp(Float.POSITIVE_INFINITY), 0.0001f)
+
+        assertEquals(320, FieldDuplicateSync.DEFAULT_VISIBLE_CHARS_LIMIT)
+        assertEquals(80, FieldDuplicateSync.clampVisibleCharsLimit(10))
+        assertEquals(320, FieldDuplicateSync.clampVisibleCharsLimit(320))
+        assertEquals(2000, FieldDuplicateSync.clampVisibleCharsLimit(9999))
+
+        val sanitizedLow = ImeSettings(
+            duplicateFontSizeSp = 6f,
+            duplicateVisibleCharsLimit = 20,
+        ).sanitized()
+        assertEquals(11f, sanitizedLow.duplicateFontSizeSp, 0.0001f)
+        assertEquals(80, sanitizedLow.duplicateVisibleCharsLimit)
+
+        val sanitizedHigh = ImeSettings(
+            duplicateFontSizeSp = 36f,
+            duplicateVisibleCharsLimit = 5000,
+        ).sanitized()
+        assertEquals(22f, sanitizedHigh.duplicateFontSizeSp, 0.0001f)
+        assertEquals(2000, sanitizedHigh.duplicateVisibleCharsLimit)
+    }
+
+    @Test
+    fun `WINDOWED respects duplicateVisibleCharsLimit separately from load window while FULL_TEXT keeps full text`() {
+        val longText = "0123456789".repeat(160) // 1600 chars
+        val caret = 800
+
+        // WINDOWED with windowLimitChars=450 but tighter visibleCharsLimit=180 -> trimmed cleanly to 180 around caret
+        val windowedTight = FieldDuplicateSync.loadSnapshot(
+            mode = DuplicateTextMode.WINDOWED,
+            windowLimitChars = 450,
+            visibleCharsLimit = 180,
+            rawSelStart = caret,
+            rawSelEnd = caret,
+            isSensitive = false,
+            readExtractedFullText = { longText },
+            readSurrounding = { b, a ->
+                Triple(
+                    longText.substring((caret - b).coerceAtLeast(0), caret),
+                    "",
+                    longText.substring(caret, (caret + a).coerceAtMost(longText.length)),
+                )
+            },
+        )
+        assertEquals(180, windowedTight.text.length)
+        assertEquals(120, windowedTight.caretIndex) // 2/3 of 180
+
+        // FULL_TEXT ignores visibleCharsLimit when extracted text succeeds
+        val full = FieldDuplicateSync.loadSnapshot(
+            mode = DuplicateTextMode.FULL_TEXT,
+            windowLimitChars = 450,
+            visibleCharsLimit = 180,
+            rawSelStart = caret,
+            rawSelEnd = caret,
+            isSensitive = false,
+            readExtractedFullText = { longText },
+            readSurrounding = { _, _ -> error("Should not fall back") },
+        )
+        assertEquals(1600, full.text.length)
+        assertEquals(800, full.caretIndex)
+
+        // FULL_TEXT fallback to WINDOWED respects visibleCharsLimit without losing caret
+        val fallback = FieldDuplicateSync.loadSnapshot(
+            mode = DuplicateTextMode.FULL_TEXT,
+            windowLimitChars = 450,
+            visibleCharsLimit = 150,
+            rawSelStart = caret,
+            rawSelEnd = caret,
+            isSensitive = false,
+            readExtractedFullText = { null },
+            readSurrounding = { b, a ->
+                Triple(
+                    longText.substring((caret - b).coerceAtLeast(0), caret),
+                    "",
+                    longText.substring(caret, (caret + a).coerceAtMost(longText.length)),
+                )
+            },
+        )
+        assertEquals(150, fallback.text.length)
+        assertEquals(100, fallback.caretIndex)
+    }
 }

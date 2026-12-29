@@ -132,6 +132,7 @@ class TycInputMethodService :
                     fieldDuplicateState = if (sensitiveNow) FieldDuplicateState.EMPTY else fieldDuplicateState,
                     selectionModeActive = !sensitiveNow && selectionModeActive,
                     splitLayoutConfig = settings.splitLayoutConfig,
+                    duplicateFontSizeSp = settings.duplicateFontSizeSp,
                     bottomNavInsetPx = portraitBottomNavInsetPx,
                     touchFeel = touchFeelConfig,
                     onKeyAction = ::handleSoftKeyAction,
@@ -789,6 +790,7 @@ class TycInputMethodService :
         val compEndSnapshot = trackedCandidatesEnd
         val modeSnapshot = settings.duplicateTextMode
         val limitSnapshot = settings.duplicateWindowLimitChars
+        val visibleLimitSnapshot = settings.duplicateVisibleCharsLimit
 
         inputConnectionQueue.enqueue { ic ->
             if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) {
@@ -804,6 +806,7 @@ class TycInputMethodService :
                 composingStart = compStartSnapshot,
                 composingEnd = compEndSnapshot,
                 isSensitive = false,
+                visibleCharsLimit = visibleLimitSnapshot,
                 readExtractedFullText = {
                     val req = ExtractedTextRequest().apply {
                         hintMaxChars = FieldDuplicateSync.FULL_TEXT_MAX_CHARS

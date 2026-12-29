@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tyctyc.ime.CursorScrubAccumulator
 import dev.tyctyc.ime.FieldDuplicateState
+import dev.tyctyc.ime.FieldDuplicateSync
 import dev.tyctyc.ime.KeyboardInsetsBounds
 import dev.tyctyc.layouts.KeyAction
 import dev.tyctyc.layouts.KeyRow
@@ -111,6 +113,7 @@ fun KeyboardView(
     fieldDuplicateState: FieldDuplicateState? = null,
     selectionModeActive: Boolean = false,
     splitLayoutConfig: SplitLayoutConfig = SplitLayoutConfig.DEFAULT,
+    duplicateFontSizeSp: Float = FieldDuplicateSync.DEFAULT_FONT_SIZE_SP,
     splitGapFraction: Float? = null,
     bottomNavInsetPx: Int = 0,
     touchFeel: TouchFeelConfig = TouchFeelConfig.DEFAULT,
@@ -212,6 +215,7 @@ fun KeyboardView(
                     isSensitiveInput = isSensitiveInput,
                     selectionModeActive = selectionModeActive || shifted,
                     selectionToggleLit = selectionModeActive,
+                    fontSizeSp = duplicateFontSizeSp,
                     touchFeel = touchFeel,
                     onMoveCursorLeft = onMoveCursorLeft,
                     onMoveCursorRight = onMoveCursorRight,
@@ -273,6 +277,7 @@ fun KeyboardView(
                                 isSensitiveInput = isSensitiveInput,
                                 selectionModeActive = selectionModeActive || shifted,
                                 selectionToggleLit = selectionModeActive,
+                                fontSizeSp = duplicateFontSizeSp,
                                 touchFeel = touchFeel,
                                 onMoveCursorLeft = onMoveCursorLeft,
                                 onMoveCursorRight = onMoveCursorRight,
@@ -367,6 +372,7 @@ private fun CenterFieldDuplicateSlot(
     isSensitiveInput: Boolean,
     selectionModeActive: Boolean,
     selectionToggleLit: Boolean,
+    fontSizeSp: Float,
     touchFeel: TouchFeelConfig,
     onMoveCursorLeft: () -> Unit,
     onMoveCursorRight: () -> Unit,
@@ -379,6 +385,14 @@ private fun CenterFieldDuplicateSlot(
     modifier: Modifier = Modifier,
 ) {
     if (isSensitiveInput) return
+
+    val safeFontSizeSp = FieldDuplicateSync.clampFontSizeSp(fontSizeSp)
+    val scaledLineHeightSp = safeFontSizeSp * 1.32f
+    val previewTextStyle = TextStyle(
+        color = DuplicateTextColor,
+        fontSize = safeFontSizeSp.sp,
+        lineHeight = scaledLineHeightSp.sp,
+    )
 
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -580,9 +594,7 @@ private fun CenterFieldDuplicateSlot(
         ) {
             Text(
                 text = annotatedPreview,
-                color = DuplicateTextColor,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                style = previewTextStyle,
                 softWrap = true,
                 onTextLayout = { textLayoutResult = it },
                 modifier = Modifier
@@ -603,7 +615,11 @@ private fun CenterFieldDuplicateSlot(
                             )
                         }
                         if (caretVisible) {
-                            val strokePx = if (isScrubbing || state.hasSelectionRange) 2.5.dp.toPx() else 2.dp.toPx()
+                            val strokePx = if (isScrubbing || state.hasSelectionRange || safeFontSizeSp >= 18f) {
+                                2.5.dp.toPx()
+                            } else {
+                                2.dp.toPx()
+                            }
                             val caretX: Float
                             val caretTop: Float
                             val caretBottom: Float
@@ -616,7 +632,7 @@ private fun CenterFieldDuplicateSlot(
                             } else {
                                 caretX = strokePx / 2f
                                 caretTop = 1.dp.toPx()
-                                caretBottom = 15.dp.toPx()
+                                caretBottom = (safeFontSizeSp * 1.25f).dp.toPx().coerceAtLeast(caretTop + 6.dp.toPx())
                             }
                             drawLine(
                                 color = DuplicateCaretColor,
@@ -699,6 +715,7 @@ private fun FieldDuplicateBar(
     isSensitiveInput: Boolean,
     selectionModeActive: Boolean,
     selectionToggleLit: Boolean,
+    fontSizeSp: Float,
     touchFeel: TouchFeelConfig,
     onMoveCursorLeft: () -> Unit,
     onMoveCursorRight: () -> Unit,
@@ -710,6 +727,13 @@ private fun FieldDuplicateBar(
     onDeleteSelection: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val safeFontSizeSp = FieldDuplicateSync.clampFontSizeSp(fontSizeSp)
+    val scaledLineHeightSp = safeFontSizeSp * 1.30f
+    val previewTextStyle = TextStyle(
+        color = DuplicateTextColor,
+        fontSize = safeFontSizeSp.sp,
+        lineHeight = scaledLineHeightSp.sp,
+    )
     val context = LocalContext.current
     val density = LocalDensity.current
     val scrollState = rememberScrollState()
@@ -909,13 +933,12 @@ private fun FieldDuplicateBar(
         ) {
             Text(
                 text = annotatedPreview,
-                color = DuplicateTextColor,
-                fontSize = 13.sp,
+                style = previewTextStyle,
                 maxLines = 1,
                 softWrap = false,
                 onTextLayout = { textLayoutResult = it },
                 modifier = Modifier
-                    .padding(horizontal = 2.dp)
+                    .padding(horizontal = 2.dp, vertical = 1.dp)
                     .drawWithContent {
                         drawContent()
                         val layout = textLayoutResult
@@ -933,7 +956,11 @@ private fun FieldDuplicateBar(
                             )
                         }
                         if (caretVisible) {
-                            val strokePx = if (isScrubbing || state.hasSelectionRange) 2.5.dp.toPx() else 2.dp.toPx()
+                            val strokePx = if (isScrubbing || state.hasSelectionRange || safeFontSizeSp >= 18f) {
+                                2.5.dp.toPx()
+                            } else {
+                                2.dp.toPx()
+                            }
                             val caretX: Float
                             val caretTop: Float
                             val caretBottom: Float
@@ -946,7 +973,9 @@ private fun FieldDuplicateBar(
                             } else {
                                 caretX = strokePx / 2f
                                 caretTop = 1.dp.toPx()
-                                caretBottom = (size.height - 1.dp.toPx()).coerceAtLeast(caretTop + 4.dp.toPx())
+                                caretBottom = (safeFontSizeSp * 1.25f).dp.toPx()
+                                    .coerceAtMost(size.height.coerceAtLeast(6.dp.toPx()))
+                                    .coerceAtLeast(caretTop + 4.dp.toPx())
                             }
                             drawLine(
                                 color = DuplicateCaretColor,
