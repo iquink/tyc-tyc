@@ -227,4 +227,137 @@ class FieldDuplicateSyncTest {
         // Editor-normalized backward selection echo (6, 10) -> accepted and clears guard
         assertFalse(guard.shouldIgnoreEcho(newSelStart = 6, newSelEnd = 10, nowMs = 1080L))
     }
+
+    @Test
+    fun `clampWindowLimitChars and computeWindowBudget enforce 120 to 2000 bounds with 450 default`() {
+        assertEquals(450, FieldDuplicateSync.DEFAULT_WINDOW_LIMIT_CHARS)
+        assertEquals(120, FieldDuplicateSync.clampWindowLimitChars(10))
+        assertEquals(450, FieldDuplicateSync.clampWindowLimitChars(450))
+        assertEquals(2000, FieldDuplicateSync.clampWindowLimitChars(9999))
+
+        val (before, after) = FieldDuplicateSync.computeWindowBudget(450)
+        assertEquals(300, before)
+        assertEquals(150, after)
+        assertEquals(450, before + after)
+
+        val settings = ImeSettings(duplicateWindowLimitChars = 50).sanitized()
+        assertEquals(120, settings.duplicateWindowLimitChars)
+        val settingsHigh = ImeSettings(duplicateWindowLimitChars = 5000).sanitized()
+        assertEquals(2000, settingsHigh.duplicateWindowLimitChars)
+    }
+
+    @Test
+    fun `WINDOWED mode truncates long text to windowLimitChars while preserving exact caret`() {
+        val longText = buildString {
+            repeat(160) { i -> append("0123456789") } // 1600 chars
+        }
+        val caret = 825
+        val state = FieldDuplicateSync.buildForModeFromText(
+            fullText = longText,
+            mode = DuplicateTextMode.WINDOWED,
+            windowLimitChars = 450,
+            rawSelStart = caret,
+            rawSelEnd = caret,
+            isSensitive = false,
+        )
+
+        assertEquals(450, state.text.length)
+        assertEquals(300, state.caretIndex) // 2/3 of 450 before caret
+        assertEquals(longText.substring(caret - 300, caret + 150), state.text)
+    }
+
+    @Test
+    fun `FULL_TEXT mode loads entire text up to safe ceiling and preserves caret and selection`() {
+        val longText = "A".repeat(1650)
+        val state = FieldDuplicateSync.loadSnapshot(
+            mode = DuplicateTextMode.FULL_TEXT,
+            windowLimitChars = 450,
+            rawSelStart = 500,
+            rawSelEnd = 520,
+            isSensitive = false,
+            readExtractedFullText = { longText },
+            readSurrounding = { _, _ -> error("Should not fall back when FULL_TEXT succeeded") },
+        )
+
+        assertEquals(1650, state.text.length)
+        assertEquals(500, state.normalizedSelectionStart)
+        assertEquals(520, state.normalizedSelectionEnd)
+        assertEquals(520, state.caretIndex)
+
+        // Megabyte-like input is safely capped at FULL_TEXT_MAX_CHARS (20_000)
+        val huge = "x".repeat(25_000)
+        val capped = FieldDuplicateSync.buildForModeFromText(
+            fullText = huge,
+            mode = DuplicateTextMode.FULL_TEXT,
+            windowLimitChars = 450,
+            rawSelStart = 15_000,
+            rawSelEnd = 15_000,
+            isSensitive = false,
+        )
+        assertEquals(FieldDuplicateSync.FULL_TEXT_MAX_CHARS, capped.text.length)
+        assertTrue(capped.caretIndex in 0..capped.text.length)
+    }
+
+    @Test
+    fun `FULL_TEXT seamlessly falls back to WINDOWED when extracted text is null or throws without losing caret`() {
+        var requestedBefore = 0
+        var requestedAfter = 0
+
+        val fromNull = FieldDuplicateSync.loadSnapshot(
+            mode = DuplicateTextMode.FULL_TEXT,
+            windowLimitChars = 450,
+            rawSelStart = 100,
+            rawSelEnd = 100,
+            isSensitive = false,
+            readExtractedFullText = { null },
+            readSurrounding = { b, a ->
+                requestedBefore = b
+                requestedAfter = a
+                Triple("before-part", "", "after-part")
+            },
+        )
+        assertEquals(300, requestedBefore)
+        assertEquals(150, requestedAfter)
+        assertEquals("before-partafter-part", fromNull.text)
+        assertEquals("before-part".length, fromNull.caretIndex)
+
+        val fromThrow = FieldDuplicateSync.loadSnapshot(
+            mode = DuplicateTextMode.FULL_TEXT,
+            windowLimitChars = 300,
+            rawSelStart = 50,
+            rawSelEnd = 50,
+            isSensitive = false,
+            readExtractedFullText = { throw IllegalStateException("IPC busy") },
+            readSurrounding = { _, _ -> Triple("abc", "", "def") },
+        )
+        assertEquals("abcdef", fromThrow.text)
+        assertEquals(3, fromThrow.caretIndex)
+    }
+
+    @Test
+    fun `loadSnapshot returns EMPTY without reading InputConnection when isSensitive is true in both modes`() {
+        var extractedCalled = false
+        var surroundingCalled = false
+
+        DuplicateTextMode.entries.forEach { mode ->
+            val state = FieldDuplicateSync.loadSnapshot(
+                mode = mode,
+                windowLimitChars = 450,
+                rawSelStart = 5,
+                rawSelEnd = 10,
+                isSensitive = true,
+                readExtractedFullText = {
+                    extractedCalled = true
+                    "secret-password"
+                },
+                readSurrounding = { _, _ ->
+                    surroundingCalled = true
+                    Triple("sec", "ret", "!")
+                },
+            )
+            assertEquals(FieldDuplicateState.EMPTY, state)
+        }
+        assertFalse(extractedCalled)
+        assertFalse(surroundingCalled)
+    }
 }

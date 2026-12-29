@@ -19,6 +19,8 @@ data class ImeSettings(
     val splitHalfWidthScale: Float = SplitLayoutConfig.DEFAULT_HALF_WIDTH_SCALE,
     val splitHeightScale: Float = SplitLayoutConfig.DEFAULT_HEIGHT_SCALE,
     val splitDuplicatePlacement: SplitDuplicatePlacement = SplitLayoutConfig.DEFAULT_PLACEMENT,
+    val duplicateTextMode: DuplicateTextMode = DuplicateTextMode.WINDOWED,
+    val duplicateWindowLimitChars: Int = FieldDuplicateSync.DEFAULT_WINDOW_LIMIT_CHARS,
     val hardwareProfileJson: String = HardwareProfileLoader.toJson(HardwareProfile.DEFAULT),
     val hostFlagSecureActive: Boolean = false,
 ) {
@@ -35,6 +37,7 @@ data class ImeSettings(
     fun sanitized(): ImeSettings = copy(
         splitHalfWidthScale = SplitLayoutConfig.clampHalfWidthScale(splitHalfWidthScale),
         splitHeightScale = SplitLayoutConfig.clampHeightScale(splitHeightScale),
+        duplicateWindowLimitChars = FieldDuplicateSync.clampWindowLimitChars(duplicateWindowLimitChars),
     )
 }
 
@@ -51,6 +54,8 @@ object ImeSettingsStore {
     private const val KEY_SPLIT_HALF_WIDTH_SCALE = "split_half_width_scale"
     private const val KEY_SPLIT_HEIGHT_SCALE = "split_height_scale"
     private const val KEY_SPLIT_DUPLICATE_PLACEMENT = "split_duplicate_placement"
+    private const val KEY_DUPLICATE_TEXT_MODE = "duplicate_text_mode"
+    private const val KEY_DUPLICATE_WINDOW_LIMIT_CHARS = "duplicate_window_limit_chars"
     private const val KEY_HW_PROFILE_JSON = "hw_profile_json"
 
     @Volatile
@@ -80,6 +85,8 @@ object ImeSettingsStore {
             putFloat(KEY_SPLIT_HALF_WIDTH_SCALE, next.splitHalfWidthScale)
             putFloat(KEY_SPLIT_HEIGHT_SCALE, next.splitHeightScale)
             putString(KEY_SPLIT_DUPLICATE_PLACEMENT, next.splitDuplicatePlacement.code)
+            putString(KEY_DUPLICATE_TEXT_MODE, next.duplicateTextMode.code)
+            putInt(KEY_DUPLICATE_WINDOW_LIMIT_CHARS, next.duplicateWindowLimitChars)
             putString(KEY_HW_PROFILE_JSON, next.hardwareProfileJson)
             apply()
         }
@@ -97,6 +104,9 @@ object ImeSettingsStore {
         val placement = SplitDuplicatePlacement.fromCode(
             sp.getString(KEY_SPLIT_DUPLICATE_PLACEMENT, null),
         ) ?: default.splitDuplicatePlacement
+        val textMode = DuplicateTextMode.fromCode(
+            sp.getString(KEY_DUPLICATE_TEXT_MODE, null),
+        ) ?: default.duplicateTextMode
         return ImeSettings(
             activeLayout = layout,
             autoHideOnHardwareKeyboard = sp.getBoolean(KEY_AUTO_HIDE_HW, default.autoHideOnHardwareKeyboard),
@@ -105,6 +115,8 @@ object ImeSettingsStore {
             splitHalfWidthScale = sp.getFloat(KEY_SPLIT_HALF_WIDTH_SCALE, default.splitHalfWidthScale),
             splitHeightScale = sp.getFloat(KEY_SPLIT_HEIGHT_SCALE, default.splitHeightScale),
             splitDuplicatePlacement = placement,
+            duplicateTextMode = textMode,
+            duplicateWindowLimitChars = sp.getInt(KEY_DUPLICATE_WINDOW_LIMIT_CHARS, default.duplicateWindowLimitChars),
             hardwareProfileJson = sp.getString(KEY_HW_PROFILE_JSON, null) ?: default.hardwareProfileJson,
             hostFlagSecureActive = _settings.value.hostFlagSecureActive,
         ).sanitized()

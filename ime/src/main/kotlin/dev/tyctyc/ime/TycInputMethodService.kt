@@ -11,6 +11,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -786,6 +787,8 @@ class TycInputMethodService :
         val selEndSnapshot = trackedSelEnd
         val compStartSnapshot = trackedCandidatesStart
         val compEndSnapshot = trackedCandidatesEnd
+        val modeSnapshot = settings.duplicateTextMode
+        val limitSnapshot = settings.duplicateWindowLimitChars
 
         inputConnectionQueue.enqueue { ic ->
             if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) {
@@ -793,36 +796,30 @@ class TycInputMethodService :
                 return@enqueue
             }
 
-            val nextState = try {
-                val before = ic.getTextBeforeCursor(FieldDuplicateSync.DEFAULT_BEFORE_CHARS, 0)
-                val selected = ic.getSelectedText(0)
-                val after = ic.getTextAfterCursor(FieldDuplicateSync.DEFAULT_AFTER_CHARS, 0)
-
-                if (before != null || selected != null || after != null) {
-                    FieldDuplicateSync.buildFromSurrounding(
-                        before = before,
-                        selected = selected,
-                        after = after,
-                        rawSelStart = selStartSnapshot,
-                        rawSelEnd = selEndSnapshot,
-                        composingStart = compStartSnapshot,
-                        composingEnd = compEndSnapshot,
-                        isSensitive = false,
+            val nextState = FieldDuplicateSync.loadSnapshot(
+                mode = modeSnapshot,
+                windowLimitChars = limitSnapshot,
+                rawSelStart = selStartSnapshot,
+                rawSelEnd = selEndSnapshot,
+                composingStart = compStartSnapshot,
+                composingEnd = compEndSnapshot,
+                isSensitive = false,
+                readExtractedFullText = {
+                    val req = ExtractedTextRequest().apply {
+                        hintMaxChars = FieldDuplicateSync.FULL_TEXT_MAX_CHARS
+                        hintMaxLines = 500
+                    }
+                    currentInputConnection?.getExtractedText(req, 0)?.text?.toString()
+                        ?: ic.getExtractedTextText()
+                },
+                readSurrounding = { beforeChars, afterChars ->
+                    Triple(
+                        ic.getTextBeforeCursor(beforeChars, 0),
+                        ic.getSelectedText(0),
+                        ic.getTextAfterCursor(afterChars, 0),
                     )
-                } else {
-                    val extracted = ic.getExtractedTextText().orEmpty()
-                    FieldDuplicateSync.buildFromFullText(
-                        fullText = extracted,
-                        rawSelStart = selStartSnapshot,
-                        rawSelEnd = selEndSnapshot,
-                        composingStart = compStartSnapshot,
-                        composingEnd = compEndSnapshot,
-                        isSensitive = false,
-                    )
-                }
-            } catch (_: Throwable) {
-                FieldDuplicateState.EMPTY
-            }
+                },
+            )
 
             fieldDuplicateState = if (!isSensitiveInput && !ImeSettingsStore.settings.value.hostFlagSecureActive) {
                 nextState

@@ -3,6 +3,22 @@ package dev.tyctyc.ime
 import kotlin.math.abs
 
 /**
+ * Controls how much text from the target field is mirrored into the landscape duplicate preview.
+ */
+enum class DuplicateTextMode(
+    val code: String,
+    val displayLabel: String,
+) {
+    WINDOWED("windowed", "Окно"),
+    FULL_TEXT("full_text", "Весь текст");
+
+    companion object {
+        fun fromCode(code: String?): DuplicateTextMode? =
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) }
+    }
+}
+
+/**
  * Directed selection range where [start] is the anchor and [end] is the active moving edge.
  */
 data class SelectionRange(
@@ -105,6 +121,133 @@ object FieldDuplicateSync {
     const val DEFAULT_BEFORE_CHARS: Int = 80
     const val DEFAULT_AFTER_CHARS: Int = 40
     const val DEFAULT_MAX_CODE_UNITS: Int = DEFAULT_BEFORE_CHARS + DEFAULT_AFTER_CHARS
+
+    const val MIN_WINDOW_LIMIT_CHARS: Int = 120
+    const val MAX_WINDOW_LIMIT_CHARS: Int = 2000
+    const val DEFAULT_WINDOW_LIMIT_CHARS: Int = 450
+    const val FULL_TEXT_MAX_CHARS: Int = 20_000
+
+    fun clampWindowLimitChars(limitChars: Int): Int =
+        limitChars.coerceIn(MIN_WINDOW_LIMIT_CHARS, MAX_WINDOW_LIMIT_CHARS)
+
+    /**
+     * Splits the clamped window character limit proportionally into `(beforeChars, afterChars)`
+     * around the caret/selection (~2/3 before, ~1/3 after).
+     */
+    fun computeWindowBudget(windowLimitChars: Int): Pair<Int, Int> {
+        val clamped = clampWindowLimitChars(windowLimitChars)
+        val before = (clamped * 2) / 3
+        val after = clamped - before
+        return before to after
+    }
+
+    /**
+     * Pure-JVM coordinator for loading a duplicate preview snapshot in either [DuplicateTextMode.WINDOWED]
+     * or [DuplicateTextMode.FULL_TEXT] mode.
+     *
+     * - When [isSensitive] is true, returns [FieldDuplicateState.EMPTY] immediately without invoking readers.
+     * - In [DuplicateTextMode.FULL_TEXT], attempts [readExtractedFullText] (capped safely at [FULL_TEXT_MAX_CHARS]),
+     *   falling back seamlessly to [DuplicateTextMode.WINDOWED] if unavailable or if an exception occurs.
+     */
+    fun loadSnapshot(
+        mode: DuplicateTextMode,
+        windowLimitChars: Int,
+        rawSelStart: Int,
+        rawSelEnd: Int,
+        composingStart: Int = -1,
+        composingEnd: Int = -1,
+        isSensitive: Boolean = false,
+        readExtractedFullText: () -> String?,
+        readSurrounding: (beforeChars: Int, afterChars: Int) -> Triple<CharSequence?, CharSequence?, CharSequence?>,
+    ): FieldDuplicateState {
+        if (isSensitive) return FieldDuplicateState.EMPTY
+
+        val clampedLimit = clampWindowLimitChars(windowLimitChars)
+
+        if (mode == DuplicateTextMode.FULL_TEXT) {
+            val extracted = try {
+                readExtractedFullText()
+            } catch (_: Throwable) {
+                null
+            }
+            if (extracted != null) {
+                return buildFromFullText(
+                    fullText = extracted,
+                    rawSelStart = rawSelStart,
+                    rawSelEnd = rawSelEnd,
+                    composingStart = composingStart,
+                    composingEnd = composingEnd,
+                    maxCodeUnits = FULL_TEXT_MAX_CHARS,
+                    isSensitive = false,
+                )
+            }
+            // Seamless fallback to WINDOWED when full text snapshot is unavailable.
+        }
+
+        val (beforeBudget, afterBudget) = computeWindowBudget(clampedLimit)
+        val surrounding = try {
+            readSurrounding(beforeBudget, afterBudget)
+        } catch (_: Throwable) {
+            Triple(null, null, null)
+        }
+        val (before, selected, after) = surrounding
+        if (before != null || selected != null || after != null) {
+            return buildFromSurrounding(
+                before = before,
+                selected = selected,
+                after = after,
+                rawSelStart = rawSelStart,
+                rawSelEnd = rawSelEnd,
+                composingStart = composingStart,
+                composingEnd = composingEnd,
+                isSensitive = false,
+            )
+        }
+
+        val fallbackExtracted = try {
+            readExtractedFullText().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        return buildFromFullText(
+            fullText = fallbackExtracted,
+            rawSelStart = rawSelStart,
+            rawSelEnd = rawSelEnd,
+            composingStart = composingStart,
+            composingEnd = composingEnd,
+            maxCodeUnits = clampedLimit,
+            isSensitive = false,
+        )
+    }
+
+    /**
+     * Convenience helper for in-memory text fields (e.g. `:app` sandbox simulation).
+     */
+    fun buildForModeFromText(
+        fullText: String,
+        mode: DuplicateTextMode,
+        windowLimitChars: Int,
+        rawSelStart: Int,
+        rawSelEnd: Int,
+        composingStart: Int = -1,
+        composingEnd: Int = -1,
+        isSensitive: Boolean = false,
+    ): FieldDuplicateState {
+        if (isSensitive) return FieldDuplicateState.EMPTY
+        val effectiveLimit = when (mode) {
+            DuplicateTextMode.WINDOWED -> clampWindowLimitChars(windowLimitChars)
+            DuplicateTextMode.FULL_TEXT -> FULL_TEXT_MAX_CHARS
+        }
+        return buildFromFullText(
+            fullText = fullText,
+            rawSelStart = rawSelStart,
+            rawSelEnd = rawSelEnd,
+            composingStart = composingStart,
+            composingEnd = composingEnd,
+            maxCodeUnits = effectiveLimit,
+            isSensitive = false,
+        )
+    }
 
     /**
      * Ensures [offset] is clamped to `0..text.length` and never lands between a UTF-16

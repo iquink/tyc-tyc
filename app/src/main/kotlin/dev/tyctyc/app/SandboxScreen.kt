@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import dev.tyctyc.hardware.HardwareProfile
 import dev.tyctyc.hardware.HardwareProfileLoader
 import dev.tyctyc.ime.CursorScrubMath
+import dev.tyctyc.ime.DuplicateTextMode
 import dev.tyctyc.ime.FieldDuplicateState
 import dev.tyctyc.ime.FieldDuplicateSync
 import dev.tyctyc.ime.ImeSettingsStore
@@ -183,6 +184,25 @@ fun SandboxScreen(
                         Text("Выделение UTF-16", maxLines = 1)
                     }
                 }
+                OutlinedButton(
+                    onClick = {
+                        val paragraph = "Абзац %02d: Привет, мир! Åäö Nordic & US QWERTY проверка длинного текста " +
+                            "в дубликате поля ввода со скроллом и UTF-16 🚀🧪 — 0123456789.\n"
+                        val longSample = buildString {
+                            for (i in 1..15) {
+                                append(paragraph.format(i))
+                            }
+                        }
+                        passwordFocused = false
+                        onPasswordFocusChanged(false)
+                        simSelectionMode = false
+                        val midCaret = FieldDuplicateSync.alignToUtf16Boundary(longSample, longSample.length / 2)
+                        normalField = TextFieldValue(longSample, TextRange(midCaret))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Длинный текст (1600+ симв.) — сравнить Окно / Весь текст")
+                }
                 OutlinedTextField(
                     value = passwordText,
                     onValueChange = { passwordText = it },
@@ -270,6 +290,8 @@ fun SandboxScreen(
                                         splitHalfWidthScale = SplitLayoutConfig.DEFAULT_HALF_WIDTH_SCALE,
                                         splitHeightScale = SplitLayoutConfig.DEFAULT_HEIGHT_SCALE,
                                         splitDuplicatePlacement = SplitLayoutConfig.DEFAULT_PLACEMENT,
+                                        duplicateTextMode = DuplicateTextMode.WINDOWED,
+                                        duplicateWindowLimitChars = FieldDuplicateSync.DEFAULT_WINDOW_LIMIT_CHARS,
                                     )
                                 }
                             },
@@ -331,10 +353,80 @@ fun SandboxScreen(
                             }
                         }
                     }
+
+                    HorizontalDivider(color = Color(0xFF242A32))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        DuplicateTextMode.entries.forEach { mode ->
+                            val selected = settings.duplicateTextMode == mode
+                            if (selected) {
+                                Button(
+                                    onClick = {},
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(mode.displayLabel, fontSize = 11.sp, maxLines = 1)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        ImeSettingsStore.update { it.copy(duplicateTextMode = mode) }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(mode.displayLabel, fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
+                    val isWindowedMode = settings.duplicateTextMode == DuplicateTextMode.WINDOWED
+                    Text(
+                        text = if (isWindowedMode) {
+                            "Лимит скользящего окна: ${settings.duplicateWindowLimitChars} симв."
+                        } else {
+                            "Режим «Весь текст» (безопасный потолок ${FieldDuplicateSync.FULL_TEXT_MAX_CHARS} симв.)"
+                        },
+                        fontSize = 11.sp,
+                        color = if (isWindowedMode) Color(0xFFAEB6C2) else Color(0xFF7CE38B),
+                    )
+                    if (isWindowedMode) {
+                        Slider(
+                            value = settings.duplicateWindowLimitChars.toFloat(),
+                            onValueChange = { raw ->
+                                val stepped = ((raw / 10f).roundToInt() * 10)
+                                ImeSettingsStore.update { it.copy(duplicateWindowLimitChars = stepped) }
+                            },
+                            valueRange = FieldDuplicateSync.MIN_WINDOW_LIMIT_CHARS.toFloat()..
+                                FieldDuplicateSync.MAX_WINDOW_LIMIT_CHARS.toFloat(),
+                        )
+                    }
+                }
+
+                val simDuplicateState = if (sensitiveNow) {
+                    FieldDuplicateState.EMPTY
+                } else {
+                    val comp = normalField.composition
+                    FieldDuplicateSync.buildForModeFromText(
+                        fullText = normalField.text,
+                        mode = settings.duplicateTextMode,
+                        windowLimitChars = settings.duplicateWindowLimitChars,
+                        rawSelStart = normalField.selection.start,
+                        rawSelEnd = normalField.selection.end,
+                        composingStart = comp?.start ?: -1,
+                        composingEnd = comp?.end ?: -1,
+                        isSensitive = false,
+                    )
                 }
 
                 Text(
-                    text = "Предпросмотр клавиатуры (${if (simulateLandscape) "Landscape" else "Portrait"}, раскладка ${settings.activeLayout.shortLabel}, дубликат: ${settings.splitDuplicatePlacement.shortLabel}):",
+                    text = if (sensitiveNow) {
+                        "Предпросмотр клавиатуры (${if (simulateLandscape) "Landscape" else "Portrait"}, раскладка ${settings.activeLayout.shortLabel}, SECURE):"
+                    } else {
+                        "Предпросмотр (${if (simulateLandscape) "Landscape" else "Portrait"}, ${settings.activeLayout.shortLabel}, ${settings.splitDuplicatePlacement.shortLabel}, ${settings.duplicateTextMode.displayLabel}: ${simDuplicateState.text.length}/${normalField.text.length} симв.):"
+                    },
                     fontSize = 12.sp,
                     color = Color(0xFFAEB6C2),
                 )
@@ -355,19 +447,6 @@ fun SandboxScreen(
                         .background(Color(0xFF121417))
                         .padding(top = 6.dp),
                 ) {
-                    val simDuplicateState = if (sensitiveNow) {
-                        FieldDuplicateState.EMPTY
-                    } else {
-                        val comp = normalField.composition
-                        FieldDuplicateSync.buildFromFullText(
-                            fullText = normalField.text,
-                            rawSelStart = normalField.selection.start,
-                            rawSelEnd = normalField.selection.end,
-                            composingStart = comp?.start ?: -1,
-                            composingEnd = comp?.end ?: -1,
-                            isSensitive = false,
-                        )
-                    }
 
                     fun insertIntoNormalField(chunk: String) {
                         val t = normalField.text
