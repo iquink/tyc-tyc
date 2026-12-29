@@ -82,8 +82,48 @@ enum class HardwareKeyCode(
         private val byNameNormalized: Map<String, HardwareKeyCode> =
             entries.filter { it != UNKNOWN }.associateBy { it.name }
 
+        /**
+         * Linux evdev scan codes for physical ISO/ANSI & Nordic keyboard cases when Android
+         * reports KEYCODE_UNKNOWN or layout-dependent keycodes.
+         */
+        private val byLinuxScanCode: Map<Int, HardwareKeyCode> = mapOf(
+            41 to GRAVE,          // §/½ (Nordic), ё/Ё (RU), `/~ (US)
+            26 to LEFT_BRACKET,   // å/Å (Nordic), х/Х (RU), [/{ (US)
+            27 to RIGHT_BRACKET,  // ¨/^ (Nordic), ъ/Ъ (RU), ]/} (US)
+            39 to SEMICOLON,      // ö/Ö (Nordic), ж/Ж (RU), ;/: (US)
+            40 to APOSTROPHE,     // ä/Ä (Nordic), э/Э (RU), '/" (US)
+            51 to COMMA,
+            52 to PERIOD,
+            53 to SLASH,
+            43 to BACKSLASH,
+            12 to MINUS,
+            13 to EQUALS,
+            57 to SPACE,
+            28 to ENTER,
+            14 to DEL,
+            15 to TAB,
+            1 to ESCAPE,
+            42 to SHIFT_LEFT,
+            54 to SHIFT_RIGHT,
+            29 to CTRL_LEFT,
+            97 to CTRL_RIGHT,
+            56 to ALT_LEFT,
+            100 to ALT_RIGHT,     // AltGr on Nordic/ISO cases
+            58 to CAPS_LOCK,
+            125 to META_LEFT,
+            126 to META_RIGHT,
+        )
+
         fun fromAndroidKeyCode(androidKeyCode: Int): HardwareKeyCode =
             byAndroidCode[androidKeyCode] ?: UNKNOWN
+
+        fun fromLinuxScanCode(scanCode: Int): HardwareKeyCode =
+            if (scanCode > 0) byLinuxScanCode[scanCode] ?: UNKNOWN else UNKNOWN
+
+        fun fromAndroidOrScanCode(androidKeyCode: Int, scanCode: Int): HardwareKeyCode {
+            val fromAndroid = fromAndroidKeyCode(androidKeyCode)
+            return if (fromAndroid != UNKNOWN) fromAndroid else fromLinuxScanCode(scanCode)
+        }
 
         fun fromName(rawName: String): HardwareKeyCode? {
             val normalized = rawName.trim()

@@ -9,11 +9,32 @@ import android.inputmethodservice.InputMethodService
  */
 data class KeyboardInsetsBounds(
     val contentTopPx: Int = 0,
+    val contentBottomPx: Int = 0,
+    val totalHeightPx: Int = 0,
+    val windowWidthPx: Int = 0,
+    val bottomNavInsetPx: Int = 0,
     val isSplitMode: Boolean = false,
     val leftHalfRect: Rect? = null,
     val rightHalfRect: Rect? = null,
     val duplicateBarRect: Rect? = null,
 )
+
+/**
+ * Pure-JVM computed inset decision so core portrait/split inset math is directly unit-testable
+ * without an Android runtime.
+ */
+data class ComputedImeInsets(
+    val contentTopInsets: Int,
+    val visibleTopInsets: Int,
+    val touchableMode: TouchableMode,
+    val portraitTouchableBottomPx: Int? = null,
+)
+
+enum class TouchableMode {
+    CONTENT,
+    SPLIT_REGION,
+    PORTRAIT_ABOVE_NAV_BAR_REGION,
+}
 
 /**
  * Isolated insets and touchableRegion calculator for [TycInputMethodService].
@@ -24,31 +45,143 @@ data class KeyboardInsetsBounds(
  */
 object ImeInsetsCalculator {
 
+    /**
+     * Resolves the bottom navigation bar padding needed inside the portrait [KeyboardView] container.
+     *
+     * Rules:
+     * - In landscape mode, always returns 0 (the 3-button nav bar sits on the side, not the bottom,
+     *   and bottom padding must never be added to the split center gap).
+     * - In portrait mode, prefers the live `WindowInsetsCompat.Type.navigationBars().bottom`.
+     * - Before the first `onApplyWindowInsets` arrives (or if the IME view receives 0 while still
+     *   extending to the bottom of the screen), falls back to `windowMetricsNavBottomPx` or the
+     *   system `navigation_bar_height` dimen minus any inset already applied by the IME window frame.
+     */
+    fun resolvePortraitBottomNavInsetPx(
+        isLandscape: Boolean,
+        windowInsetNavBottomPx: Int,
+        windowMetricsNavBottomPx: Int,
+        hasReceivedWindowInsets: Boolean,
+        resourceFallbackNavHeightPx: Int,
+        alreadyInsetByWindowPx: Int = 0,
+    ): Int {
+        if (isLandscape) return 0
+
+        val safeLive = windowInsetNavBottomPx.coerceAtLeast(0)
+        if (safeLive > 0) return safeLive
+
+        val safeAlready = alreadyInsetByWindowPx.coerceAtLeast(0)
+        val safeMetrics = windowMetricsNavBottomPx.coerceAtLeast(0)
+        if (safeMetrics > 0) {
+            return (safeMetrics - safeAlready).coerceAtLeast(0)
+        }
+
+        if (!hasReceivedWindowInsets) {
+            val safeFallback = resourceFallbackNavHeightPx.coerceAtLeast(0)
+            return (safeFallback - safeAlready).coerceAtLeast(0)
+        }
+
+        return 0
+    }
+
+    /**
+     * Pure calculation of `contentTopInsets`, `visibleTopInsets`, and touchable mode.
+     */
+    fun compute(
+        bounds: KeyboardInsetsBounds,
+        windowHeightPx: Int,
+        fallbackContentTopPx: Int,
+        hasValidSplitRects: Boolean,
+    ): ComputedImeInsets {
+        val resolvedTop = when {
+            bounds.totalHeightPx > 0 && bounds.contentTopPx > 0 -> bounds.contentTopPx
+            bounds.totalHeightPx > 0 && windowHeightPx > 0 ->
+                (windowHeightPx - bounds.totalHeightPx).coerceAtLeast(0)
+            else -> fallbackContentTopPx.coerceAtLeast(0)
+        }
+
+        if (hasValidSplitRects) {
+            return ComputedImeInsets(
+                contentTopInsets = resolvedTop,
+                visibleTopInsets = resolvedTop,
+                touchableMode = TouchableMode.SPLIT_REGION,
+            )
+        }
+
+        if (!bounds.isSplitMode && bounds.bottomNavInsetPx > 0 && bounds.windowWidthPx > 0) {
+            val resolvedBottom = when {
+                bounds.contentBottomPx > resolvedTop -> bounds.contentBottomPx
+                bounds.totalHeightPx > 0 -> resolvedTop + bounds.totalHeightPx
+                windowHeightPx > resolvedTop -> windowHeightPx
+                else -> resolvedTop
+            }
+            val touchableBottom = (resolvedBottom - bounds.bottomNavInsetPx).coerceAtLeast(resolvedTop)
+            if (touchableBottom > resolvedTop) {
+                return ComputedImeInsets(
+                    contentTopInsets = resolvedTop,
+                    visibleTopInsets = resolvedTop,
+                    touchableMode = TouchableMode.PORTRAIT_ABOVE_NAV_BAR_REGION,
+                    portraitTouchableBottomPx = touchableBottom,
+                )
+            }
+        }
+
+        return ComputedImeInsets(
+            contentTopInsets = resolvedTop,
+            visibleTopInsets = resolvedTop,
+            touchableMode = TouchableMode.CONTENT,
+        )
+    }
+
     fun apply(
         bounds: KeyboardInsetsBounds,
         outInsets: InputMethodService.Insets,
+        windowHeightPx: Int = 0,
     ) {
-        outInsets.contentTopInsets = bounds.contentTopPx
-        outInsets.visibleTopInsets = bounds.contentTopPx
-
         val left = bounds.leftHalfRect
         val right = bounds.rightHalfRect
         val hasValidSplitRects = bounds.isSplitMode &&
             left != null && !left.isEmpty &&
             right != null && !right.isEmpty
 
-        if (hasValidSplitRects) {
-            outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
-            val region = Region()
-            region.op(left!!, Region.Op.UNION)
-            region.op(right!!, Region.Op.UNION)
-            val dup = bounds.duplicateBarRect
-            if (dup != null && !dup.isEmpty) {
-                region.op(dup, Region.Op.UNION)
+        val computed = compute(
+            bounds = bounds,
+            windowHeightPx = windowHeightPx,
+            fallbackContentTopPx = outInsets.contentTopInsets,
+            hasValidSplitRects = hasValidSplitRects,
+        )
+
+        outInsets.contentTopInsets = computed.contentTopInsets
+        outInsets.visibleTopInsets = computed.visibleTopInsets
+
+        when (computed.touchableMode) {
+            TouchableMode.SPLIT_REGION -> {
+                // Keep split-gap pass-through touchableRegion intact (AGENTS.md anti-regression).
+                outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
+                val region = Region()
+                region.op(left!!, Region.Op.UNION)
+                region.op(right!!, Region.Op.UNION)
+                val dup = bounds.duplicateBarRect
+                if (dup != null && !dup.isEmpty) {
+                    region.op(dup, Region.Op.UNION)
+                }
+                outInsets.touchableRegion.set(region)
             }
-            outInsets.touchableRegion.set(region)
-        } else {
-            outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_CONTENT
+
+            TouchableMode.PORTRAIT_ABOVE_NAV_BAR_REGION -> {
+                // Keep keyboard keys touchable while letting the 3-button nav bar strip stay clickable.
+                outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
+                val touchableBottom = computed.portraitTouchableBottomPx ?: computed.contentTopInsets
+                outInsets.touchableRegion.set(
+                    0,
+                    computed.contentTopInsets,
+                    bounds.windowWidthPx,
+                    touchableBottom,
+                )
+            }
+
+            TouchableMode.CONTENT -> {
+                outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_CONTENT
+            }
         }
     }
 }

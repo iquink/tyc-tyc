@@ -183,4 +183,80 @@ class HardwareKeyMapperTest {
             mapper.handle(HardwareKeyEvent(HardwareKeyCode.GRAVE, KeyActionType.DOWN, KeyModifiers(shift = true))),
         )
     }
+
+    @Test
+    fun `handles Nordic physical case scan codes for §, ё, å, ö, ä even when Android keyCode is UNKNOWN`() {
+        val mapper = HardwareKeyMapper(initialLayout = LayoutId.NORDIC)
+
+        // Scan code 41 -> § / ½ on Nordic
+        assertEquals(
+            KeyMapResult.CommitText("§"),
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.UNKNOWN, KeyActionType.DOWN, scanCode = 41)),
+        )
+        assertEquals(
+            KeyMapResult.ConsumeNoOp,
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.UNKNOWN, KeyActionType.UP, scanCode = 41)),
+        )
+        assertEquals(
+            KeyMapResult.CommitText("½"),
+            mapper.handle(
+                HardwareKeyEvent(HardwareKeyCode.UNKNOWN, KeyActionType.DOWN, KeyModifiers(shift = true), scanCode = 41),
+            ),
+        )
+        // Scan codes 26, 39, 40 -> å, ö, ä on Nordic
+        assertEquals(
+            KeyMapResult.CommitText("å"),
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.UNKNOWN, KeyActionType.DOWN, scanCode = 26)),
+        )
+        assertEquals(
+            KeyMapResult.CommitText("ö"),
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.UNKNOWN, KeyActionType.DOWN, scanCode = 39)),
+        )
+        assertEquals(
+            KeyMapResult.CommitText("ä"),
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.UNKNOWN, KeyActionType.DOWN, scanCode = 40)),
+        )
+
+        // Switch to RU_JCUKEN: scanCode 41 -> ё / Ё via schema v1 hardwareOverride
+        mapper.setLayout(LayoutId.RU_JCUKEN)
+        assertEquals(
+            KeyMapResult.CommitText("ё"),
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.UNKNOWN, KeyActionType.DOWN, scanCode = 41)),
+        )
+        assertEquals(
+            KeyMapResult.CommitText("Ё"),
+            mapper.handle(
+                HardwareKeyEvent(HardwareKeyCode.UNKNOWN, KeyActionType.DOWN, KeyModifiers(shift = true), scanCode = 41),
+            ),
+        )
+    }
+
+    @Test
+    fun `AltGr key (scanCode 100) and AltGr combinations always PassThrough without conflicting with hardwareOverride`() {
+        val mapper = HardwareKeyMapper(initialLayout = LayoutId.NORDIC)
+
+        // Pressing AltGr itself (scanCode 100) passes through
+        assertEquals(
+            KeyMapResult.PassThrough,
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.UNKNOWN, KeyActionType.DOWN, scanCode = 100)),
+        )
+        // AltGr + key that has a hardwareOverride (GRAVE / LEFT_BRACKET) still passes through
+        assertEquals(
+            KeyMapResult.PassThrough,
+            mapper.handle(
+                HardwareKeyEvent(HardwareKeyCode.GRAVE, KeyActionType.DOWN, KeyModifiers(altGr = true), scanCode = 41),
+            ),
+        )
+        assertEquals(
+            KeyMapResult.PassThrough,
+            mapper.handle(
+                HardwareKeyEvent(
+                    HardwareKeyCode.LEFT_BRACKET,
+                    KeyActionType.DOWN,
+                    KeyModifiers(altGr = true),
+                    scanCode = 26,
+                ),
+            ),
+        )
+    }
 }

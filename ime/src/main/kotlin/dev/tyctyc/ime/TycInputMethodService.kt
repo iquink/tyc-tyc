@@ -2,16 +2,22 @@ package dev.tyctyc.ime
 
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -66,6 +72,10 @@ class TycInputMethodService :
     private var isSensitiveInput by mutableStateOf(false)
     private var fieldPreviewText by mutableStateOf("")
     private var isLandscape by mutableStateOf(false)
+    private var portraitBottomNavInsetPx by mutableIntStateOf(0)
+    private var liveNavBarBottomInsetPx: Int = 0
+    private var hasReceivedWindowInsets: Boolean = false
+    private var inputComposeView: ComposeView? = null
     private var lastLoadedProfileJson: String? = null
     private var latestInsetsBounds: KeyboardInsetsBounds = KeyboardInsetsBounds()
 
@@ -83,6 +93,7 @@ class TycInputMethodService :
             initialLayout = initialSettings.activeLayout,
         )
         isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        refreshPortraitBottomNavInset()
     }
 
     override fun onCreateInputView(): View {
@@ -93,7 +104,7 @@ class TycInputMethodService :
             decorView.setViewTreeSavedStateRegistryOwner(this)
         }
 
-        return ComposeView(this).apply {
+        val composeView = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 val settings by ImeSettingsStore.settings.collectAsState()
@@ -109,14 +120,36 @@ class TycInputMethodService :
                     isSensitiveInput = sensitiveNow,
                     fieldPreviewText = if (sensitiveNow) "" else fieldPreviewText,
                     splitGapFraction = settings.splitGapFraction,
+                    bottomNavInsetPx = portraitBottomNavInsetPx,
                     touchFeel = touchFeelConfig,
                     onKeyAction = ::handleSoftKeyAction,
                     onInsetsBoundsChanged = { bounds ->
                         latestInsetsBounds = bounds
+                        refreshPortraitBottomNavInset()
                     },
                 )
             }
         }
+
+        ViewCompat.setOnApplyWindowInsetsListener(composeView) { _, insets ->
+            hasReceivedWindowInsets = true
+            liveNavBarBottomInsetPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            refreshPortraitBottomNavInset()
+            insets
+        }
+        composeView.addOnAttachStateChangeListener(
+            object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    refreshPortraitBottomNavInset()
+                    ViewCompat.requestApplyInsets(v)
+                }
+
+                override fun onViewDetachedFromWindow(v: View) = Unit
+            },
+        )
+        inputComposeView = composeView
+        refreshPortraitBottomNavInset()
+        return composeView
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -134,6 +167,8 @@ class TycInputMethodService :
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
         isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        refreshPortraitBottomNavInset()
+        inputComposeView?.let(ViewCompat::requestApplyInsets)
         syncHardwareProfileIfChanged()
         updateSensitivity(editorInfo)
         refreshFieldPreviewBestEffort()
@@ -176,6 +211,10 @@ class TycInputMethodService :
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        hasReceivedWindowInsets = false
+        liveNavBarBottomInsetPx = 0
+        refreshPortraitBottomNavInset()
+        inputComposeView?.let(ViewCompat::requestApplyInsets)
         updateInputViewShown()
     }
 
@@ -198,7 +237,12 @@ class TycInputMethodService :
      */
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
-        ImeInsetsCalculator.apply(latestInsetsBounds, outInsets)
+        val decorHeight = window?.window?.decorView?.height ?: 0
+        ImeInsetsCalculator.apply(
+            bounds = latestInsetsBounds,
+            outInsets = outInsets,
+            windowHeightPx = decorHeight,
+        )
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -316,6 +360,50 @@ class TycInputMethodService :
         hardwareKeyMapper.setLayout(next)
         ImeSettingsStore.update { it.copy(activeLayout = next) }
         shifted = false
+    }
+
+    private fun refreshPortraitBottomNavInset() {
+        val decorHeight = window?.window?.decorView?.height ?: 0
+        val alreadyInsetByWindowPx = if (decorHeight > 0 && latestInsetsBounds.contentBottomPx > 0) {
+            (decorHeight - latestInsetsBounds.contentBottomPx).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val windowMetricsNavBottom = readWindowMetricsNavBarBottomPx()
+        val resourceFallback = readSystemNavBarHeightFallbackPx()
+        val resolved = ImeInsetsCalculator.resolvePortraitBottomNavInsetPx(
+            isLandscape = isLandscape,
+            windowInsetNavBottomPx = liveNavBarBottomInsetPx,
+            windowMetricsNavBottomPx = windowMetricsNavBottom,
+            hasReceivedWindowInsets = hasReceivedWindowInsets,
+            resourceFallbackNavHeightPx = resourceFallback,
+            alreadyInsetByWindowPx = alreadyInsetByWindowPx,
+        )
+        if (portraitBottomNavInsetPx != resolved) {
+            portraitBottomNavInsetPx = resolved
+        }
+    }
+
+    private fun readWindowMetricsNavBarBottomPx(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0
+        return try {
+            val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return 0
+            wm.currentWindowMetrics.windowInsets
+                .getInsets(WindowInsets.Type.navigationBars())
+                .bottom
+                .coerceAtLeast(0)
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun readSystemNavBarHeightFallbackPx(): Int {
+        return try {
+            val resId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            if (resId > 0) resources.getDimensionPixelSize(resId).coerceAtLeast(0) else 0
+        } catch (_: Throwable) {
+            0
+        }
     }
 
     private fun syncHardwareProfileIfChanged() {

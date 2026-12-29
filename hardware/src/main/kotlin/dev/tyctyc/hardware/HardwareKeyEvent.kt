@@ -27,4 +27,5 @@ data class HardwareKeyEvent(
     val modifiers: KeyModifiers = KeyModifiers(),
     val repeatCount: Int = 0,
     val rawAndroidKeyCode: Int = keyCode.androidKeyCode,
+    val scanCode: Int = 0,
 )

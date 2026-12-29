@@ -80,6 +80,7 @@ fun KeyboardView(
     isSensitiveInput: Boolean,
     fieldPreviewText: String,
     splitGapFraction: Float = 0.24f,
+    bottomNavInsetPx: Int = 0,
     touchFeel: TouchFeelConfig = TouchFeelConfig.DEFAULT,
     onKeyAction: (KeyAction) -> Unit,
     onInsetsBoundsChanged: (KeyboardInsetsBounds) -> Unit = {},
@@ -89,16 +90,30 @@ fun KeyboardView(
     val showSplit = isLandscape && splitEnabled
     // Hard security rule (AGENTS.md): never render duplicate/preview bar on passwords or FLAG_SECURE.
     val showDuplicateBar = showSplit && fieldDuplicateEnabled && !isSensitiveInput
+    val effectiveBottomNavInsetPx = if (!showSplit && !isLandscape) {
+        bottomNavInsetPx.coerceAtLeast(0)
+    } else {
+        0
+    }
+    val density = LocalDensity.current
+    val portraitBottomNavPadding = with(density) { effectiveBottomNavInsetPx.toDp() }
 
     var leftHalfRect by remember { mutableStateOf<Rect?>(null) }
     var rightHalfRect by remember { mutableStateOf<Rect?>(null) }
     var duplicateRect by remember { mutableStateOf<Rect?>(null) }
     var contentTopPx by remember { mutableStateOf(0) }
+    var contentBottomPx by remember { mutableStateOf(0) }
+    var totalHeightPx by remember { mutableStateOf(0) }
+    var windowWidthPx by remember { mutableStateOf(0) }
 
     fun publishBounds() {
         onInsetsBoundsChanged(
             KeyboardInsetsBounds(
                 contentTopPx = contentTopPx,
+                contentBottomPx = contentBottomPx,
+                totalHeightPx = totalHeightPx,
+                windowWidthPx = windowWidthPx,
+                bottomNavInsetPx = effectiveBottomNavInsetPx,
                 isSplitMode = showSplit,
                 leftHalfRect = leftHalfRect,
                 rightHalfRect = rightHalfRect,
@@ -114,7 +129,11 @@ fun KeyboardView(
             .fillMaxWidth()
             .background(if (showSplit) Color.Transparent else KeyboardBg)
             .onGloballyPositioned { coords ->
-                contentTopPx = coords.boundsInWindow().top.toInt().coerceAtLeast(0)
+                val windowBounds = coords.boundsInWindow()
+                contentTopPx = windowBounds.top.toInt().coerceAtLeast(0)
+                contentBottomPx = windowBounds.bottom.toInt().coerceAtLeast(0)
+                totalHeightPx = coords.size.height
+                windowWidthPx = coords.size.width
                 publishBounds()
             },
     ) {
@@ -190,7 +209,12 @@ fun KeyboardView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(KeyboardBg)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                    .padding(
+                        start = 4.dp,
+                        end = 4.dp,
+                        top = 6.dp,
+                        bottom = 6.dp + portraitBottomNavPadding,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 activeRows.forEach { row ->

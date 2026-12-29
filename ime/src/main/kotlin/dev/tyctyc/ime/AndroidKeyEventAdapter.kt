@@ -32,11 +32,12 @@ object AndroidKeyEventAdapter {
         }
 
         return HardwareKeyEvent(
-            keyCode = HardwareKeyCode.fromAndroidKeyCode(event.keyCode),
+            keyCode = HardwareKeyCode.fromAndroidOrScanCode(event.keyCode, event.scanCode),
             action = action,
             modifiers = modifiers,
             repeatCount = event.repeatCount,
             rawAndroidKeyCode = event.keyCode,
+            scanCode = event.scanCode,
         )
     }
 

@@ -5,6 +5,31 @@ enum class SplitSide {
     RIGHT,
 }
 
+enum class LayoutDirection {
+    LTR,
+    RTL,
+}
+
+/**
+ * Physical key override attached to a schema v1 layout.
+ * Kept strictly separate from the soft touch grid (`rows` / `symbolsRows`) so hardware
+ * scan-code mappings never conflict with on-screen key layout.
+ */
+data class LayoutHardwareOverride(
+    val keyCode: String,
+    val scanCode: Int? = null,
+    val normal: String,
+    val shifted: String,
+    val capsLockAffected: Boolean = true,
+) {
+    init {
+        require(keyCode.isNotBlank()) { "keyCode must not be blank" }
+        require(scanCode == null || scanCode > 0) { "scanCode must be > 0 when specified" }
+        require(normal.isNotEmpty()) { "normal output must not be empty" }
+        require(shifted.isNotEmpty()) { "shifted output must not be empty" }
+    }
+}
+
 sealed interface KeyAction {
     data class Character(
         val normal: String,
@@ -60,15 +85,31 @@ data class KeyRow(
 data class SplitKeyRow(
     val left: List<KeySpec>,
     val right: List<KeySpec>,
-)
+) {
+    init {
+        require(left.isNotEmpty()) { "SplitKeyRow left half must not be empty" }
+        require(right.isNotEmpty()) { "SplitKeyRow right half must not be empty" }
+    }
+}
 
 data class KeyboardLayout(
     val id: LayoutId,
     val rows: List<KeyRow>,
     val symbolsRows: List<KeyRow>,
     val splitBottomRow: SplitKeyRow,
+    val schemaVersion: Int = LAYOUT_SCHEMA_VERSION_V1,
+    val locale: String = "en-US",
+    val script: String = "Latn",
+    val direction: LayoutDirection = LayoutDirection.LTR,
+    val extendsId: LayoutId? = null,
+    val hardwareOverride: Map<String, LayoutHardwareOverride> = emptyMap(),
 ) {
     init {
+        require(schemaVersion == LAYOUT_SCHEMA_VERSION_V1) {
+            "Unsupported layout schemaVersion: $schemaVersion"
+        }
+        require(locale.isNotBlank()) { "locale must not be blank" }
+        require(script.isNotBlank()) { "script must not be blank" }
         require(rows.size == 4) { "MVP-0 layout must have 4 standard rows" }
         require(symbolsRows.size == 4) { "MVP-0 layout must have 4 symbol rows" }
     }
@@ -91,5 +132,9 @@ data class KeyboardLayout(
                 )
             }
         }
+    }
+
+    companion object {
+        const val LAYOUT_SCHEMA_VERSION_V1: Int = 1
     }
 }

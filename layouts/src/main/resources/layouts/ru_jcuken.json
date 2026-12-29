@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "id": "ru_jcuken",
+  "locale": "ru-RU",
+  "script": "Cyrl",
+  "direction": "LTR",
+  "extends": "us_qwerty",
+  "layers": {
+    "base": {
+      "rows": [
+        [
+          { "id": "ru_01", "kind": "char", "output": "й", "splitSide": "LEFT" },
+          { "id": "ru_02", "kind": "char", "output": "ц", "splitSide": "LEFT" },
+          { "id": "ru_03", "kind": "char", "output": "у", "splitSide": "LEFT" },
+          { "id": "ru_04", "kind": "char", "output": "к", "splitSide": "LEFT" },
+          { "id": "ru_05", "kind": "char", "output": "е", "splitSide": "LEFT" },
+          { "id": "ru_06", "kind": "char", "output": "н", "splitSide": "LEFT" },
+          { "id": "ru_07", "kind": "char", "output": "г", "splitSide": "RIGHT" },
+          { "id": "ru_08", "kind": "char", "output": "ш", "splitSide": "RIGHT" },
+          { "id": "ru_09", "kind": "char", "output": "щ", "splitSide": "RIGHT" },
+          { "id": "ru_10", "kind": "char", "output": "з", "splitSide": "RIGHT" },
+          { "id": "ru_11", "kind": "char", "output": "х", "splitSide": "RIGHT" },
+          { "id": "ru_12", "kind": "char", "output": "ъ", "splitSide": "RIGHT" }
+        ],
+        [
+          { "id": "ru_13", "kind": "char", "output": "ф", "splitSide": "LEFT" },
+          { "id": "ru_14", "kind": "char", "output": "ы", "splitSide": "LEFT" },
+          { "id": "ru_15", "kind": "char", "output": "в", "splitSide": "LEFT" },
+          { "id": "ru_16", "kind": "char", "output": "а", "splitSide": "LEFT" },
+          { "id": "ru_17", "kind": "char", "output": "п", "splitSide": "LEFT" },
+          { "id": "ru_18", "kind": "char", "output": "р", "splitSide": "LEFT" },
+          { "id": "ru_19", "kind": "char", "output": "о", "splitSide": "RIGHT" },
+          { "id": "ru_20", "kind": "char", "output": "л", "splitSide": "RIGHT" },
+          { "id": "ru_21", "kind": "char", "output": "д", "splitSide": "RIGHT" },
+          { "id": "ru_22", "kind": "char", "output": "ж", "splitSide": "RIGHT" },
+          { "id": "ru_23", "kind": "char", "output": "э", "splitSide": "RIGHT" }
+        ],
+        [
+          { "id": "ru_shift", "kind": "shift", "splitSide": "LEFT", "weight": 1.4 },
+          { "id": "ru_24", "kind": "char", "output": "я", "splitSide": "LEFT" },
+          { "id": "ru_25", "kind": "char", "output": "ч", "splitSide": "LEFT" },
+          { "id": "ru_26", "kind": "char", "output": "с", "splitSide": "LEFT" },
+          { "id": "ru_27", "kind": "char", "output": "м", "splitSide": "LEFT" },
+          { "id": "ru_28", "kind": "char", "output": "и", "splitSide": "LEFT" },
+          { "id": "ru_29", "kind": "char", "output": "т", "splitSide": "RIGHT" },
+          { "id": "ru_30", "kind": "char", "output": "ь", "splitSide": "RIGHT" },
+          { "id": "ru_31", "kind": "char", "output": "б", "splitSide": "RIGHT" },
+          { "id": "ru_32", "kind": "char", "output": "ю", "splitSide": "RIGHT" },
+          { "id": "ru_bs", "kind": "backspace", "splitSide": "RIGHT", "weight": 1.4 }
+        ],
+        [
+          { "id": "ru_sym", "kind": "toggle_symbols", "splitSide": "LEFT", "weight": 1.4 },
+          { "id": "ru_lang", "kind": "switch_layout", "splitSide": "LEFT", "weight": 1.2 },
+          { "id": "ru_comma", "kind": "char", "output": ",", "splitSide": "LEFT" },
+          { "id": "ru_space", "kind": "space", "splitSide": "LEFT", "weight": 4.2 },
+          { "id": "ru_period", "kind": "char", "output": ".", "splitSide": "RIGHT" },
+          { "id": "ru_enter", "kind": "enter", "splitSide": "RIGHT", "weight": 1.6 }
+        ]
+      ]
+    },
+    "shift": {
+      "rows": [
+        [
+          { "id": "ru_S01", "kind": "char", "output": "Й", "splitSide": "LEFT" },
+          { "id": "ru_S02", "kind": "char", "output": "Ц", "splitSide": "LEFT" },
+          { "id": "ru_S03", "kind": "char", "output": "У", "splitSide": "LEFT" },
+          { "id": "ru_S04", "kind": "char", "output": "К", "splitSide": "LEFT" },
+          { "id": "ru_S05", "kind": "char", "output": "Е", "splitSide": "LEFT" },
+          { "id": "ru_S06", "kind": "char", "output": "Н", "splitSide": "LEFT" },
+          { "id": "ru_S07", "kind": "char", "output": "Г", "splitSide": "RIGHT" },
+          { "id": "ru_S08", "kind": "char", "output": "Ш", "splitSide": "RIGHT" },
+          { "id": "ru_S09", "kind": "char", "output": "Щ", "splitSide": "RIGHT" },
+          { "id": "ru_S10", "kind": "char", "output": "З", "splitSide": "RIGHT" },
+          { "id": "ru_S11", "kind": "char", "output": "Х", "splitSide": "RIGHT" },
+          { "id": "ru_S12", "kind": "char", "output": "Ъ", "splitSide": "RIGHT" }
+        ],
+        [
+          { "id": "ru_S13", "kind": "char", "output": "Ф", "splitSide": "LEFT" },
+          { "id": "ru_S14", "kind": "char", "output": "Ы", "splitSide": "LEFT" },
+          { "id": "ru_S15", "kind": "char", "output": "В", "splitSide": "LEFT" },
+          { "id": "ru_S16", "kind": "char", "output": "А", "splitSide": "LEFT" },
+          { "id": "ru_S17", "kind": "char", "output": "П", "splitSide": "LEFT" },
+          { "id": "ru_S18", "kind": "char", "output": "Р", "splitSide": "LEFT" },
+          { "id": "ru_S19", "kind": "char", "output": "О", "splitSide": "RIGHT" },
+          { "id": "ru_S20", "kind": "char", "output": "Л", "splitSide": "RIGHT" },
+          { "id": "ru_S21", "kind": "char", "output": "Д", "splitSide": "RIGHT" },
+          { "id": "ru_S22", "kind": "char", "output": "Ж", "splitSide": "RIGHT" },
+          { "id": "ru_S23", "kind": "char", "output": "Э", "splitSide": "RIGHT" }
+        ],
+        [
+          { "id": "ru_shift_s", "kind": "shift", "splitSide": "LEFT", "weight": 1.4 },
+          { "id": "ru_S24", "kind": "char", "output": "Я", "splitSide": "LEFT" },
+          { "id": "ru_S25", "kind": "char", "output": "Ч", "splitSide": "LEFT" },
+          { "id": "ru_S26", "kind": "char", "output": "С", "splitSide": "LEFT" },
+          { "id": "ru_S27", "kind": "char", "output": "М", "splitSide": "LEFT" },
+          { "id": "ru_S28", "kind": "char", "output": "И", "splitSide": "LEFT" },
+          { "id": "ru_S29", "kind": "char", "output": "Т", "splitSide": "RIGHT" },
+          { "id": "ru_S30", "kind": "char", "output": "Ь", "splitSide": "RIGHT" },
+          { "id": "ru_S31", "kind": "char", "output": "Б", "splitSide": "RIGHT" },
+          { "id": "ru_S32", "kind": "char", "output": "Ю", "splitSide": "RIGHT" },
+          { "id": "ru_bs_s", "kind": "backspace", "splitSide": "RIGHT", "weight": 1.4 }
+        ],
+        [
+          { "id": "ru_sym_s", "kind": "toggle_symbols", "splitSide": "LEFT", "weight": 1.4 },
+          { "id": "ru_lang_s", "kind": "switch_layout", "splitSide": "LEFT", "weight": 1.2 },
+          { "id": "ru_comma_s", "kind": "char", "output": ",", "splitSide": "LEFT" },
+          { "id": "ru_space_s", "kind": "space", "splitSide": "LEFT", "weight": 4.2 },
+          { "id": "ru_period_s", "kind": "char", "output": ".", "splitSide": "RIGHT" },
+          { "id": "ru_enter_s", "kind": "enter", "splitSide": "RIGHT", "weight": 1.6 }
+        ]
+      ]
+    }
+  },
+  "hardwareOverride": {
+    "GRAVE": { "scanCode": 41, "normal": "ё", "shifted": "Ё", "capsLockAffected": true },
+    "LEFT_BRACKET": { "scanCode": 26, "normal": "х", "shifted": "Х", "capsLockAffected": true },
+    "RIGHT_BRACKET": { "scanCode": 27, "normal": "ъ", "shifted": "Ъ", "capsLockAffected": true },
+    "SEMICOLON": { "scanCode": 39, "normal": "ж", "shifted": "Ж", "capsLockAffected": true },
+    "APOSTROPHE": { "scanCode": 40, "normal": "э", "shifted": "Э", "capsLockAffected": true }
+  }
+}

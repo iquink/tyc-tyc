@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "id": "nordic",
+  "locale": "sv-SE",
+  "script": "Latn",
+  "direction": "LTR",
+  "extends": "us_qwerty",
+  "layers": {
+    "base": {
+      "rows": [
+        [
+          { "id": "no_q", "kind": "char", "output": "q", "splitSide": "LEFT" },
+          { "id": "no_w", "kind": "char", "output": "w", "splitSide": "LEFT" },
+          { "id": "no_e", "kind": "char", "output": "e", "splitSide": "LEFT" },
+          { "id": "no_r", "kind": "char", "output": "r", "splitSide": "LEFT" },
+          { "id": "no_t", "kind": "char", "output": "t", "splitSide": "LEFT" },
+          { "id": "no_y", "kind": "char", "output": "y", "splitSide": "RIGHT" },
+          { "id": "no_u", "kind": "char", "output": "u", "splitSide": "RIGHT" },
+          { "id": "no_i", "kind": "char", "output": "i", "splitSide": "RIGHT" },
+          { "id": "no_o", "kind": "char", "output": "o", "splitSide": "RIGHT" },
+          { "id": "no_p", "kind": "char", "output": "p", "splitSide": "RIGHT" },
+          { "id": "no_aring", "kind": "char", "output": "å", "splitSide": "RIGHT" }
+        ],
+        [
+          { "id": "no_a", "kind": "char", "output": "a", "splitSide": "LEFT" },
+          { "id": "no_s", "kind": "char", "output": "s", "splitSide": "LEFT" },
+          { "id": "no_d", "kind": "char", "output": "d", "splitSide": "LEFT" },
+          { "id": "no_f", "kind": "char", "output": "f", "splitSide": "LEFT" },
+          { "id": "no_g", "kind": "char", "output": "g", "splitSide": "LEFT" },
+          { "id": "no_h", "kind": "char", "output": "h", "splitSide": "RIGHT" },
+          { "id": "no_j", "kind": "char", "output": "j", "splitSide": "RIGHT" },
+          { "id": "no_k", "kind": "char", "output": "k", "splitSide": "RIGHT" },
+          { "id": "no_l", "kind": "char", "output": "l", "splitSide": "RIGHT" },
+          { "id": "no_odiaer", "kind": "char", "output": "ö", "splitSide": "RIGHT" },
+          { "id": "no_adiaer", "kind": "char", "output": "ä", "splitSide": "RIGHT" }
+        ],
+        [
+          { "id": "no_shift", "kind": "shift", "splitSide": "LEFT", "weight": 1.4 },
+          { "id": "no_z", "kind": "char", "output": "z", "splitSide": "LEFT" },
+          { "id": "no_x", "kind": "char", "output": "x", "splitSide": "LEFT" },
+          { "id": "no_c", "kind": "char", "output": "c", "splitSide": "LEFT" },
+          { "id": "no_v", "kind": "char", "output": "v", "splitSide": "LEFT" },
+          { "id": "no_b", "kind": "char", "output": "b", "splitSide": "RIGHT" },
+          { "id": "no_n", "kind": "char", "output": "n", "splitSide": "RIGHT" },
+          { "id": "no_m", "kind": "char", "output": "m", "splitSide": "RIGHT" },
+          { "id": "no_bs", "kind": "backspace", "splitSide": "RIGHT", "weight": 1.4 }
+        ],
+        [
+          { "id": "no_sym", "kind": "toggle_symbols", "splitSide": "LEFT", "weight": 1.4 },
+          { "id": "no_lang", "kind": "switch_layout", "splitSide": "LEFT", "weight": 1.2 },
+          { "id": "no_comma", "kind": "char", "output": ",", "splitSide": "LEFT" },
+          { "id": "no_space", "kind": "space", "splitSide": "LEFT", "weight": 4.2 },
+          { "id": "no_period", "kind": "char", "output": ".", "splitSide": "RIGHT" },
+          { "id": "no_enter", "kind": "enter", "splitSide": "RIGHT", "weight": 1.6 }
+        ]
+      ]
+    },
+    "shift": {
+      "rows": [
+        [
+          { "id": "no_Q", "kind": "char", "output": "Q", "splitSide": "LEFT" },
+          { "id": "no_W", "kind": "char", "output": "W", "splitSide": "LEFT" },
+          { "id": "no_E", "kind": "char", "output": "E", "splitSide": "LEFT" },
+          { "id": "no_R", "kind": "char", "output": "R", "splitSide": "LEFT" },
+          { "id": "no_T", "kind": "char", "output": "T", "splitSide": "LEFT" },
+          { "id": "no_Y", "kind": "char", "output": "Y", "splitSide": "RIGHT" },
+          { "id": "no_U", "kind": "char", "output": "U", "splitSide": "RIGHT" },
+          { "id": "no_I", "kind": "char", "output": "I", "splitSide": "RIGHT" },
+          { "id": "no_O", "kind": "char", "output": "O", "splitSide": "RIGHT" },
+          { "id": "no_P", "kind": "char", "output": "P", "splitSide": "RIGHT" },
+          { "id": "no_ARING", "kind": "char", "output": "Å", "splitSide": "RIGHT" }
+        ],
+        [
+          { "id": "no_A", "kind": "char", "output": "A", "splitSide": "LEFT" },
+          { "id": "no_S", "kind": "char", "output": "S", "splitSide": "LEFT" },
+          { "id": "no_D", "kind": "char", "output": "D", "splitSide": "LEFT" },
+          { "id": "no_F", "kind": "char", "output": "F", "splitSide": "LEFT" },
+          { "id": "no_G", "kind": "char", "output": "G", "splitSide": "LEFT" },
+          { "id": "no_H", "kind": "char", "output": "H", "splitSide": "RIGHT" },
+          { "id": "no_J", "kind": "char", "output": "J", "splitSide": "RIGHT" },
+          { "id": "no_K", "kind": "char", "output": "K", "splitSide": "RIGHT" },
+          { "id": "no_L", "kind": "char", "output": "L", "splitSide": "RIGHT" },
+          { "id": "no_ODIAER", "kind": "char", "output": "Ö", "splitSide": "RIGHT" },
+          { "id": "no_ADIAER", "kind": "char", "output": "Ä", "splitSide": "RIGHT" }
+        ],
+        [
+          { "id": "no_shift_s", "kind": "shift", "splitSide": "LEFT", "weight": 1.4 },
+          { "id": "no_Z", "kind": "char", "output": "Z", "splitSide": "LEFT" },
+          { "id": "no_X", "kind": "char", "output": "X", "splitSide": "LEFT" },
+          { "id": "no_C", "kind": "char", "output": "C", "splitSide": "LEFT" },
+          { "id": "no_V", "kind": "char", "output": "V", "splitSide": "LEFT" },
+          { "id": "no_B", "kind": "char", "output": "B", "splitSide": "RIGHT" },
+          { "id": "no_N", "kind": "char", "output": "N", "splitSide": "RIGHT" },
+          { "id": "no_M", "kind": "char", "output": "M", "splitSide": "RIGHT" },
+          { "id": "no_bs_s", "kind": "backspace", "splitSide": "RIGHT", "weight": 1.4 }
+        ],
+        [
+          { "id": "no_sym_s", "kind": "toggle_symbols", "splitSide": "LEFT", "weight": 1.4 },
+          { "id": "no_lang_s", "kind": "switch_layout", "splitSide": "LEFT", "weight": 1.2 },
+          { "id": "no_comma_s", "kind": "char", "output": ",", "splitSide": "LEFT" },
+          { "id": "no_space_s", "kind": "space", "splitSide": "LEFT", "weight": 4.2 },
+          { "id": "no_period_s", "kind": "char", "output": ".", "splitSide": "RIGHT" },
+          { "id": "no_enter_s", "kind": "enter", "splitSide": "RIGHT", "weight": 1.6 }
+        ]
+      ]
+    }
+  },
+  "hardwareOverride": {
+    "GRAVE": { "scanCode": 41, "normal": "§", "shifted": "½", "capsLockAffected": false },
+    "LEFT_BRACKET": { "scanCode": 26, "normal": "å", "shifted": "Å", "capsLockAffected": true },
+    "SEMICOLON": { "scanCode": 39, "normal": "ö", "shifted": "Ö", "capsLockAffected": true },
+    "APOSTROPHE": { "scanCode": 40, "normal": "ä", "shifted": "Ä", "capsLockAffected": true }
+  }
+}

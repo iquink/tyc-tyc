@@ -1,6 +1,9 @@
 package dev.tyctyc.hardware
 
+import dev.tyctyc.layouts.KeyboardLayout
+import dev.tyctyc.layouts.LayoutHardwareOverride
 import dev.tyctyc.layouts.LayoutId
+import dev.tyctyc.layouts.LayoutsRegistry
 
 sealed interface KeyMapResult {
     data class CommitText(val text: String) : KeyMapResult
@@ -19,6 +22,7 @@ sealed interface KeyMapResult {
 class HardwareKeyMapper(
     profile: HardwareProfile = HardwareProfile.DEFAULT,
     initialLayout: LayoutId = profile.enabledLayouts.first(),
+    private val layoutProvider: (LayoutId) -> KeyboardLayout = LayoutsRegistry::get,
 ) {
     var profile: HardwareProfile = profile
         private set
@@ -55,7 +59,8 @@ class HardwareKeyMapper(
     }
 
     private fun handleKeyUp(event: HardwareKeyEvent): KeyMapResult {
-        return if (consumedDownKeys.remove(event.keyCode)) {
+        val resolvedCode = resolveKeyCode(event)
+        return if (consumedDownKeys.remove(resolvedCode)) {
             KeyMapResult.ConsumeNoOp
         } else {
             KeyMapResult.PassThrough
@@ -63,27 +68,63 @@ class HardwareKeyMapper(
     }
 
     private fun handleKeyDown(event: HardwareKeyEvent): KeyMapResult {
+        val resolvedCode = resolveKeyCode(event)
+        val normalizedEvent = if (resolvedCode != event.keyCode) {
+            event.copy(keyCode = resolvedCode)
+        } else {
+            event
+        }
+
         // 1. Custom layout switch bindings take priority (even if they involve Ctrl/Alt/Meta).
-        val matchedBinding = profile.switchBindings.firstOrNull { it.matches(event) }
+        val matchedBinding = profile.switchBindings.firstOrNull { it.matches(normalizedEvent) }
         if (matchedBinding != null) {
             val nextLayout = matchedBinding.targetLayout
                 ?: currentLayout.next(profile.enabledLayouts)
             currentLayout = nextLayout
-            consumedDownKeys.add(event.keyCode)
+            consumedDownKeys.add(resolvedCode)
             return KeyMapResult.SwitchLayout(nextLayout)
         }
 
         // 2. Pass through any Ctrl, Alt, AltGr, or Meta shortcut untouched.
-        if (event.modifiers.hasSystemPassThroughModifier) {
+        // Modifier keys themselves (including AltGr scanCode 100) also pass through.
+        if (normalizedEvent.modifiers.hasSystemPassThroughModifier || resolvedCode.isModifier) {
             return KeyMapResult.PassThrough
         }
 
-        // 3. Look up character output (profile override > default physical table).
-        val output = profile.keyOverrides[currentLayout]?.get(event.keyCode)
-            ?: HardwareLayoutTables.forLayout(currentLayout)[event.keyCode]
+        // 3. Look up character output:
+        //    (a) user hardware profile override
+        //    (b) schema v1 layout hardwareOverride (by keyCode or physical scanCode)
+        //    (c) default physical table for the active layout
+        val output = profile.keyOverrides[currentLayout]?.get(resolvedCode)
+            ?: resolveLayoutHardwareOverride(resolvedCode, normalizedEvent.scanCode)
+            ?: HardwareLayoutTables.forLayout(currentLayout)[resolvedCode]
             ?: return KeyMapResult.PassThrough
 
-        consumedDownKeys.add(event.keyCode)
-        return KeyMapResult.CommitText(output.resolve(event.modifiers))
+        consumedDownKeys.add(resolvedCode)
+        return KeyMapResult.CommitText(output.resolve(normalizedEvent.modifiers))
+    }
+
+    private fun resolveKeyCode(event: HardwareKeyEvent): HardwareKeyCode {
+        return if (event.keyCode != HardwareKeyCode.UNKNOWN) {
+            event.keyCode
+        } else {
+            HardwareKeyCode.fromLinuxScanCode(event.scanCode)
+        }
+    }
+
+    private fun resolveLayoutHardwareOverride(
+        keyCode: HardwareKeyCode,
+        scanCode: Int,
+    ): HardwareKeyOutput? {
+        val overrides = layoutProvider(currentLayout).hardwareOverride
+        if (overrides.isEmpty()) return null
+        val match: LayoutHardwareOverride = overrides[keyCode.name]
+            ?: (if (scanCode > 0) overrides.values.firstOrNull { it.scanCode == scanCode } else null)
+            ?: return null
+        return HardwareKeyOutput(
+            normal = match.normal,
+            shifted = match.shifted,
+            capsLockAffected = match.capsLockAffected,
+        )
     }
 }

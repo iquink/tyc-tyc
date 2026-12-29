@@ -1,10 +1,9 @@
 package dev.tyctyc.layouts
 
 /**
- * Registry containing strictly the 3 MVP-0 layouts:
- * - Russian JCUKEN (ЙЦУКЕН)
- * - Nordic (QWERTY + å/ä/ö)
- * - US QWERTY
+ * Registry containing strictly the 3 MVP-0 layouts loaded from Schema v1 JSON resources
+ * (`layouts/us_qwerty.json`, `layouts/nordic.json`, `layouts/ru_jcuken.json`) with compiled
+ * fallback defaults so a damaged file never crashes the IME.
  *
  * No emojis, no dictionaries, no autocorrect, no ML/AI runtimes.
  */
@@ -28,12 +27,8 @@ object LayoutsRegistry {
         leftChars: String,
         rightChars: String,
     ): KeyRow {
-        val left = leftChars.map { ch ->
-            charKey(prefix, ch.toString(), ch.uppercase(), SplitSide.LEFT)
-        }
-        val right = rightChars.map { ch ->
-            charKey(prefix, ch.toString(), ch.uppercase(), SplitSide.RIGHT)
-        }
+        val left = leftChars.map { ch -> charKey(prefix, ch.toString(), ch.uppercase(), SplitSide.LEFT) }
+        val right = rightChars.map { ch -> charKey(prefix, ch.toString(), ch.uppercase(), SplitSide.RIGHT) }
         return KeyRow(left + right)
     }
 
@@ -107,42 +102,11 @@ object LayoutsRegistry {
         bottomRow("${prefix}_s"),
     )
 
-    val ruJcuken: KeyboardLayout = KeyboardLayout(
-        id = LayoutId.RU_JCUKEN,
-        rows = listOf(
-            letterRow("ru", "йцукен", "гшщзхъ"),
-            letterRow("ru", "фывапр", "олджэ"),
-            KeyRow(
-                listOf(KeySpec("ru_shift", KeyAction.Shift, SplitSide.LEFT, weight = 1.4f)) +
-                    "ячсми".map { charKey("ru", it.toString(), it.uppercase(), SplitSide.LEFT) } +
-                    "тьбю".map { charKey("ru", it.toString(), it.uppercase(), SplitSide.RIGHT) } +
-                    listOf(KeySpec("ru_bs", KeyAction.Backspace, SplitSide.RIGHT, weight = 1.4f))
-            ),
-            bottomRow("ru"),
-        ),
-        symbolsRows = commonSymbolsRows("ru"),
-        splitBottomRow = splitBottomRow("ru"),
-    )
-
-    val nordic: KeyboardLayout = KeyboardLayout(
-        id = LayoutId.NORDIC,
-        rows = listOf(
-            letterRow("no", "qwert", "yuiopå"),
-            letterRow("no", "asdfg", "hjklöä"),
-            KeyRow(
-                listOf(KeySpec("no_shift", KeyAction.Shift, SplitSide.LEFT, weight = 1.4f)) +
-                    "zxcv".map { charKey("no", it.toString(), it.uppercase(), SplitSide.LEFT) } +
-                    "bnm".map { charKey("no", it.toString(), it.uppercase(), SplitSide.RIGHT) } +
-                    listOf(KeySpec("no_bs", KeyAction.Backspace, SplitSide.RIGHT, weight = 1.4f))
-            ),
-            bottomRow("no"),
-        ),
-        symbolsRows = commonSymbolsRows("no"),
-        splitBottomRow = splitBottomRow("no"),
-    )
-
-    val usQwerty: KeyboardLayout = KeyboardLayout(
+    private val fallbackUsQwerty: KeyboardLayout = KeyboardLayout(
         id = LayoutId.US_QWERTY,
+        locale = "en-US",
+        script = "Latn",
+        direction = LayoutDirection.LTR,
         rows = listOf(
             letterRow("us", "qwert", "yuiop"),
             letterRow("us", "asdfg", "hjkl"),
@@ -156,16 +120,96 @@ object LayoutsRegistry {
         ),
         symbolsRows = commonSymbolsRows("us"),
         splitBottomRow = splitBottomRow("us"),
+        hardwareOverride = mapOf(
+            "GRAVE" to LayoutHardwareOverride("GRAVE", scanCode = 41, normal = "`", shifted = "~", capsLockAffected = false),
+        ),
     )
 
-    private val byId: Map<LayoutId, KeyboardLayout> = mapOf(
-        LayoutId.RU_JCUKEN to ruJcuken,
-        LayoutId.NORDIC to nordic,
-        LayoutId.US_QWERTY to usQwerty,
+    private val fallbackNordic: KeyboardLayout = KeyboardLayout(
+        id = LayoutId.NORDIC,
+        locale = "sv-SE",
+        script = "Latn",
+        direction = LayoutDirection.LTR,
+        extendsId = LayoutId.US_QWERTY,
+        rows = listOf(
+            letterRow("no", "qwert", "yuiopå"),
+            letterRow("no", "asdfg", "hjklöä"),
+            KeyRow(
+                listOf(KeySpec("no_shift", KeyAction.Shift, SplitSide.LEFT, weight = 1.4f)) +
+                    "zxcv".map { charKey("no", it.toString(), it.uppercase(), SplitSide.LEFT) } +
+                    "bnm".map { charKey("no", it.toString(), it.uppercase(), SplitSide.RIGHT) } +
+                    listOf(KeySpec("no_bs", KeyAction.Backspace, SplitSide.RIGHT, weight = 1.4f))
+            ),
+            bottomRow("no"),
+        ),
+        symbolsRows = commonSymbolsRows("no"),
+        splitBottomRow = splitBottomRow("no"),
+        hardwareOverride = mapOf(
+            "GRAVE" to LayoutHardwareOverride("GRAVE", scanCode = 41, normal = "§", shifted = "½", capsLockAffected = false),
+            "LEFT_BRACKET" to LayoutHardwareOverride("LEFT_BRACKET", scanCode = 26, normal = "å", shifted = "Å", capsLockAffected = true),
+            "SEMICOLON" to LayoutHardwareOverride("SEMICOLON", scanCode = 39, normal = "ö", shifted = "Ö", capsLockAffected = true),
+            "APOSTROPHE" to LayoutHardwareOverride("APOSTROPHE", scanCode = 40, normal = "ä", shifted = "Ä", capsLockAffected = true),
+        ),
     )
+
+    private val fallbackRuJcuken: KeyboardLayout = KeyboardLayout(
+        id = LayoutId.RU_JCUKEN,
+        locale = "ru-RU",
+        script = "Cyrl",
+        direction = LayoutDirection.LTR,
+        extendsId = LayoutId.US_QWERTY,
+        rows = listOf(
+            letterRow("ru", "йцукен", "гшщзхъ"),
+            letterRow("ru", "фывапр", "олджэ"),
+            KeyRow(
+                listOf(KeySpec("ru_shift", KeyAction.Shift, SplitSide.LEFT, weight = 1.4f)) +
+                    "ячсми".map { charKey("ru", it.toString(), it.uppercase(), SplitSide.LEFT) } +
+                    "тьбю".map { charKey("ru", it.toString(), it.uppercase(), SplitSide.RIGHT) } +
+                    listOf(KeySpec("ru_bs", KeyAction.Backspace, SplitSide.RIGHT, weight = 1.4f))
+            ),
+            bottomRow("ru"),
+        ),
+        symbolsRows = commonSymbolsRows("ru"),
+        splitBottomRow = splitBottomRow("ru"),
+        hardwareOverride = mapOf(
+            "GRAVE" to LayoutHardwareOverride("GRAVE", scanCode = 41, normal = "ё", shifted = "Ё", capsLockAffected = true),
+            "LEFT_BRACKET" to LayoutHardwareOverride("LEFT_BRACKET", scanCode = 26, normal = "х", shifted = "Х", capsLockAffected = true),
+            "RIGHT_BRACKET" to LayoutHardwareOverride("RIGHT_BRACKET", scanCode = 27, normal = "ъ", shifted = "Ъ", capsLockAffected = true),
+            "SEMICOLON" to LayoutHardwareOverride("SEMICOLON", scanCode = 39, normal = "ж", shifted = "Ж", capsLockAffected = true),
+            "APOSTROPHE" to LayoutHardwareOverride("APOSTROPHE", scanCode = 40, normal = "э", shifted = "Э", capsLockAffected = true),
+        ),
+    )
+
+    private val fallbacks: Map<LayoutId, KeyboardLayout> = mapOf(
+        LayoutId.US_QWERTY to fallbackUsQwerty,
+        LayoutId.NORDIC to fallbackNordic,
+        LayoutId.RU_JCUKEN to fallbackRuJcuken,
+    )
+
+    private val loadResults: Map<LayoutId, LayoutLoadResult> by lazy {
+        val rawById = mapOf(
+            LayoutId.US_QWERTY to readResource("/layouts/us_qwerty.json").orEmpty(),
+            LayoutId.NORDIC to readResource("/layouts/nordic.json").orEmpty(),
+            LayoutId.RU_JCUKEN to readResource("/layouts/ru_jcuken.json").orEmpty(),
+        )
+        LayoutSchemaLoader.parseBundle(rawById = rawById, fallbacks = fallbacks)
+    }
+
+    val usQwerty: KeyboardLayout get() = get(LayoutId.US_QWERTY)
+    val nordic: KeyboardLayout get() = get(LayoutId.NORDIC)
+    val ruJcuken: KeyboardLayout get() = get(LayoutId.RU_JCUKEN)
 
     fun get(id: LayoutId): KeyboardLayout =
-        byId[id] ?: error("Unsupported layout id: $id")
+        loadResults[id]?.layout ?: fallbacks[id] ?: error("Unsupported layout id: $id")
+
+    fun loadResult(id: LayoutId): LayoutLoadResult =
+        loadResults[id] ?: error("Unsupported layout id: $id")
 
     fun all(): List<KeyboardLayout> = listOf(ruJcuken, nordic, usQwerty)
+
+    fun defaultFallback(id: LayoutId): KeyboardLayout =
+        fallbacks[id] ?: error("Unsupported layout id: $id")
+
+    private fun readResource(path: String): String? =
+        LayoutsRegistry::class.java.getResourceAsStream(path)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
 }
