@@ -100,4 +100,13 @@ class LayoutsRegistryTest {
         assertEquals(LayoutId.NORDIC, LayoutId.fromCode(" nordic "))
         assertNull(LayoutId.fromCode("emoji_layout"))
     }
+
+    @Test
+    fun `BUG-06 space key renders with an empty label instead of layout name`() {
+        val spaceKey = KeySpec(id = "test_space", action = KeyAction.Space, splitSide = SplitSide.LEFT)
+        LayoutId.entries.forEach { layoutId ->
+            assertEquals("", spaceKey.displayLabel(shifted = false, symbolsActive = false, layoutId = layoutId))
+            assertEquals("", spaceKey.displayLabel(shifted = true, symbolsActive = true, layoutId = layoutId))
+        }
+    }
 }

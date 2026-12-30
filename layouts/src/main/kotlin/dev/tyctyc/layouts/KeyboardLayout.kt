@@ -68,7 +68,7 @@ data class KeySpec(
             KeyAction.Shift -> if (shifted) "⇧" else "shift"
             KeyAction.Backspace -> "⌫"
             KeyAction.Enter -> "↵"
-            KeyAction.Space -> layoutId.shortLabel
+            KeyAction.Space -> ""
             KeyAction.SwitchLayout -> layoutId.shortLabel
             KeyAction.ToggleSymbols -> if (symbolsActive) "ABC" else "?123"
         }

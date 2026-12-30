@@ -259,4 +259,100 @@ class HardwareKeyMapperTest {
             ),
         )
     }
+
+    @Test
+    fun `BUG-03 optional immediate tilde commits ~ on Nordic AltGr + RIGHT_BRACKET without breaking other AltGr or dead keys`() {
+        val mapper = HardwareKeyMapper(
+            initialLayout = LayoutId.NORDIC,
+            immediateAltGrTilde = true,
+        )
+
+        // AltGr + ¨ (RIGHT_BRACKET / scanCode 27) immediately commits "~" without waiting for Space
+        assertEquals(
+            KeyMapResult.CommitText("~"),
+            mapper.handle(
+                HardwareKeyEvent(
+                    HardwareKeyCode.RIGHT_BRACKET,
+                    KeyActionType.DOWN,
+                    KeyModifiers(altGr = true),
+                    scanCode = 27,
+                ),
+            ),
+        )
+        assertEquals(
+            KeyMapResult.ConsumeNoOp,
+            mapper.handle(
+                HardwareKeyEvent(
+                    HardwareKeyCode.RIGHT_BRACKET,
+                    KeyActionType.UP,
+                    KeyModifiers(altGr = true),
+                    scanCode = 27,
+                ),
+            ),
+        )
+
+        // Also works via physical scanCode 27 when Android reports UNKNOWN
+        assertEquals(
+            KeyMapResult.CommitText("~"),
+            mapper.handle(
+                HardwareKeyEvent(
+                    HardwareKeyCode.UNKNOWN,
+                    KeyActionType.DOWN,
+                    KeyModifiers(altGr = true),
+                    scanCode = 27,
+                ),
+            ),
+        )
+
+        // Normal ¨ (no AltGr) and Shift+¨ (^) stay untouched
+        assertEquals(
+            KeyMapResult.CommitText("¨"),
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.RIGHT_BRACKET, KeyActionType.DOWN, scanCode = 27)),
+        )
+        assertEquals(
+            KeyMapResult.CommitText("^"),
+            mapper.handle(
+                HardwareKeyEvent(HardwareKeyCode.RIGHT_BRACKET, KeyActionType.DOWN, KeyModifiers(shift = true), scanCode = 27),
+            ),
+        )
+
+        // Other AltGr combinations (e.g. AltGr+2, AltGr+EQUALS) still PassThrough untouched
+        assertEquals(
+            KeyMapResult.PassThrough,
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.DIGIT_2, KeyActionType.DOWN, KeyModifiers(altGr = true))),
+        )
+        assertEquals(
+            KeyMapResult.PassThrough,
+            mapper.handle(HardwareKeyEvent(HardwareKeyCode.EQUALS, KeyActionType.DOWN, KeyModifiers(altGr = true))),
+        )
+
+        // When disabled, AltGr + RIGHT_BRACKET falls back to PassThrough
+        mapper.setImmediateAltGrTilde(false)
+        assertEquals(
+            KeyMapResult.PassThrough,
+            mapper.handle(
+                HardwareKeyEvent(
+                    HardwareKeyCode.RIGHT_BRACKET,
+                    KeyActionType.DOWN,
+                    KeyModifiers(altGr = true),
+                    scanCode = 27,
+                ),
+            ),
+        )
+
+        // Non-Nordic layouts still PassThrough even when immediateAltGrTilde is true
+        mapper.setImmediateAltGrTilde(true)
+        mapper.setLayout(LayoutId.US_QWERTY)
+        assertEquals(
+            KeyMapResult.PassThrough,
+            mapper.handle(
+                HardwareKeyEvent(
+                    HardwareKeyCode.RIGHT_BRACKET,
+                    KeyActionType.DOWN,
+                    KeyModifiers(altGr = true),
+                    scanCode = 27,
+                ),
+            ),
+        )
+    }
 }

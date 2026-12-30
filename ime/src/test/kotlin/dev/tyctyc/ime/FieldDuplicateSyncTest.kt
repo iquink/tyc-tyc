@@ -449,4 +449,54 @@ class FieldDuplicateSyncTest {
         assertEquals(150, fallback.text.length)
         assertEquals(100, fallback.caretIndex)
     }
+
+    @Test
+    fun `BUG-05 rightward selection advances smoothly without rolling back even when InputConnection selectedText is stale`() {
+        val rocket = String(Character.toChars(0x1F680))
+        val text = "Hello ${rocket} world" // "Hello "(6) + rocket(2) + " world"(6) = 14
+
+        // Step 1: anchor=0, activeEnd=0 -> +1 => (0, 1)
+        val s1 = FieldDuplicateSync.extendSelectionWithSurrounding(
+            anchor = 0,
+            activeEnd = 0,
+            beforeMinSelection = "",
+            selectedText = "",
+            afterMaxSelection = text,
+            steps = 1,
+        )
+        assertEquals(SelectionRange(0, 1), s1)
+
+        // Step 2: rapid second tap BEFORE Binder updates selectedText (selectedText still "" and afterMaxSelection still starts at 0!)
+        val s2 = FieldDuplicateSync.extendSelectionWithSurrounding(
+            anchor = 0,
+            activeEnd = 1,
+            beforeMinSelection = "",
+            selectedText = "", // stale!
+            afterMaxSelection = text,
+            steps = 1,
+        )
+        assertEquals(SelectionRange(0, 2), s2)
+
+        // Step 3: rapid third tap with selectedText still lagging by 1 char ("H" instead of "He")
+        val s3 = FieldDuplicateSync.extendSelectionWithSurrounding(
+            anchor = 0,
+            activeEnd = 2,
+            beforeMinSelection = "",
+            selectedText = "H", // lags by 1 char
+            afterMaxSelection = text.substring(1),
+            steps = 1,
+        )
+        assertEquals(SelectionRange(0, 3), s3)
+
+        // Step 4: extend across UTF-16 surrogate pair rocket with stale null selectedText
+        val sSurrogate = FieldDuplicateSync.extendSelectionWithSurrounding(
+            anchor = 0,
+            activeEnd = 6,
+            beforeMinSelection = "",
+            selectedText = null, // stale null
+            afterMaxSelection = text,
+            steps = 1,
+        )
+        assertEquals(SelectionRange(0, 8), sSurrogate)
+    }
 }

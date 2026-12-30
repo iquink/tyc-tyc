@@ -32,6 +32,7 @@ object HardwareProfileLoader {
         "enabledLayouts",
         "switchBindings",
         "keyOverrides",
+        "immediateAltGrTilde",
     )
 
     private val allowedBindingKeys = setOf(
@@ -76,6 +77,7 @@ object HardwareProfileLoader {
         val enabledLayouts = parseEnabledLayouts(root["enabledLayouts"], errors)
         val switchBindings = parseSwitchBindings(root["switchBindings"], enabledLayouts, errors)
         val keyOverrides = parseKeyOverrides(root["keyOverrides"], errors)
+        val immediateAltGrTilde = parseOptionalBoolean(root["immediateAltGrTilde"], "immediateAltGrTilde", errors)
 
         if (errors.isNotEmpty()) {
             return ProfileLoadResult(
@@ -92,6 +94,7 @@ object HardwareProfileLoader {
                     enabledLayouts = enabledLayouts,
                     switchBindings = switchBindings,
                     keyOverrides = keyOverrides,
+                    immediateAltGrTilde = immediateAltGrTilde,
                 ),
                 usedFallback = false,
                 errors = emptyList(),
@@ -128,6 +131,9 @@ object HardwareProfileLoader {
                     }
                 }
             )
+            if (profile.immediateAltGrTilde) {
+                put("immediateAltGrTilde", true)
+            }
             if (profile.keyOverrides.isNotEmpty()) {
                 put(
                     "keyOverrides",

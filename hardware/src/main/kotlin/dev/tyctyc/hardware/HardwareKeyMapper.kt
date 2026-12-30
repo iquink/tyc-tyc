@@ -23,6 +23,7 @@ class HardwareKeyMapper(
     profile: HardwareProfile = HardwareProfile.DEFAULT,
     initialLayout: LayoutId = profile.enabledLayouts.first(),
     private val layoutProvider: (LayoutId) -> KeyboardLayout = LayoutsRegistry::get,
+    immediateAltGrTilde: Boolean = profile.immediateAltGrTilde,
 ) {
     var profile: HardwareProfile = profile
         private set
@@ -31,7 +32,14 @@ class HardwareKeyMapper(
         if (initialLayout in profile.enabledLayouts) initialLayout else profile.enabledLayouts.first()
         private set
 
+    var immediateAltGrTilde: Boolean = immediateAltGrTilde
+        private set
+
     private val consumedDownKeys: MutableSet<HardwareKeyCode> = mutableSetOf()
+
+    fun setImmediateAltGrTilde(enabled: Boolean) {
+        immediateAltGrTilde = enabled
+    }
 
     fun updateProfile(newProfile: HardwareProfile) {
         profile = newProfile
@@ -85,6 +93,13 @@ class HardwareKeyMapper(
             return KeyMapResult.SwitchLayout(nextLayout)
         }
 
+        // 1b. Optional immediate tilde (~) commit on Nordic AltGr + ¨ (RIGHT_BRACKET / scanCode 27)
+        // without waiting for a dead-key space, leaving all other AltGr and dead keys untouched.
+        if (isImmediateNordicTildeCombo(resolvedCode, normalizedEvent.modifiers)) {
+            consumedDownKeys.add(resolvedCode)
+            return KeyMapResult.CommitText("~")
+        }
+
         // 2. Pass through any Ctrl, Alt, AltGr, or Meta shortcut untouched.
         // Modifier keys themselves (including AltGr scanCode 100) also pass through.
         if (normalizedEvent.modifiers.hasSystemPassThroughModifier || resolvedCode.isModifier) {
@@ -102,6 +117,16 @@ class HardwareKeyMapper(
 
         consumedDownKeys.add(resolvedCode)
         return KeyMapResult.CommitText(output.resolve(normalizedEvent.modifiers))
+    }
+
+    private fun isImmediateNordicTildeCombo(
+        keyCode: HardwareKeyCode,
+        modifiers: KeyModifiers,
+    ): Boolean {
+        if (!(immediateAltGrTilde || profile.immediateAltGrTilde)) return false
+        if (currentLayout != LayoutId.NORDIC) return false
+        if (keyCode != HardwareKeyCode.RIGHT_BRACKET) return false
+        return modifiers.altGr && !modifiers.ctrl && !modifiers.alt && !modifiers.meta && !modifiers.shift
     }
 
     private fun resolveKeyCode(event: HardwareKeyEvent): HardwareKeyCode {

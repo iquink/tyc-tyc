@@ -20,6 +20,7 @@ data class KeyboardInsetsBounds(
     val isSplitMode: Boolean = false,
     val leftHalfRect: Rect? = null,
     val rightHalfRect: Rect? = null,
+    val bottomBarRect: Rect? = null,
     val duplicateBarRect: Rect? = null,
 )
 
@@ -33,6 +34,7 @@ data class ComputedImeInsets(
     val touchableMode: TouchableMode,
     val portraitTouchableBottomPx: Int? = null,
     val includeDuplicateInSplitRegion: Boolean = false,
+    val includeBottomBarInSplitRegion: Boolean = false,
 )
 
 enum class TouchableMode {
@@ -97,6 +99,7 @@ object ImeInsetsCalculator {
         fallbackContentTopPx: Int,
         hasValidSplitRects: Boolean,
         hasValidDuplicateRect: Boolean = false,
+        hasValidBottomBarRect: Boolean = false,
     ): ComputedImeInsets {
         val resolvedTop = when {
             bounds.totalHeightPx > 0 && bounds.contentTopPx > 0 -> bounds.contentTopPx
@@ -111,6 +114,7 @@ object ImeInsetsCalculator {
                 visibleTopInsets = resolvedTop,
                 touchableMode = TouchableMode.SPLIT_REGION,
                 includeDuplicateInSplitRegion = hasValidDuplicateRect,
+                includeBottomBarInSplitRegion = hasValidBottomBarRect,
             )
         }
 
@@ -169,11 +173,13 @@ object ImeInsetsCalculator {
     ) {
         val left = bounds.leftHalfRect
         val right = bounds.rightHalfRect
+        val bottomBar = bounds.bottomBarRect
         val dup = bounds.duplicateBarRect
         val hasValidSplitRects = bounds.isSplitMode &&
             left != null && !left.isEmpty &&
             right != null && !right.isEmpty
         val hasValidDuplicateRect = dup != null && !dup.isEmpty
+        val hasValidBottomBarRect = bottomBar != null && !bottomBar.isEmpty
 
         val computed = compute(
             bounds = bounds,
@@ -181,6 +187,7 @@ object ImeInsetsCalculator {
             fallbackContentTopPx = outInsets.contentTopInsets,
             hasValidSplitRects = hasValidSplitRects,
             hasValidDuplicateRect = hasValidDuplicateRect,
+            hasValidBottomBarRect = hasValidBottomBarRect,
         )
 
         outInsets.contentTopInsets = computed.contentTopInsets
@@ -188,12 +195,15 @@ object ImeInsetsCalculator {
 
         when (computed.touchableMode) {
             TouchableMode.SPLIT_REGION -> {
-                // Include left half, right half, and active duplicate window (top bar or center slot),
-                // leaving any empty gap outside keys and duplicate window click-through.
+                // Include left half, right half, unified bottom space bar, and active duplicate window,
+                // leaving any empty center gap outside keys and duplicate window click-through.
                 outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
                 val region = Region()
                 region.op(left!!, Region.Op.UNION)
                 region.op(right!!, Region.Op.UNION)
+                if (computed.includeBottomBarInSplitRegion && bottomBar != null && !bottomBar.isEmpty) {
+                    region.op(bottomBar, Region.Op.UNION)
+                }
                 if (computed.includeDuplicateInSplitRegion && dup != null && !dup.isEmpty) {
                     val splitTop = minOf(left.top, right.top)
                     val splitBottom = maxOf(left.bottom, right.bottom)

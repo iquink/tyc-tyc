@@ -84,6 +84,8 @@ data class HardwareProfile(
     val enabledLayouts: List<LayoutId>,
     val switchBindings: List<LayoutSwitchBinding>,
     val keyOverrides: Map<LayoutId, Map<HardwareKeyCode, HardwareKeyOutput>> = emptyMap(),
+    /** Optional immediate commit of `~` on Nordic `AltGr + ¨` (RIGHT_BRACKET / scanCode 27) without dead-key wait. */
+    val immediateAltGrTilde: Boolean = false,
 ) {
     init {
         require(name.isNotBlank()) { "Profile name must not be blank" }

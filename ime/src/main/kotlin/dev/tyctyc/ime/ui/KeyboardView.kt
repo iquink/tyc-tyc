@@ -48,6 +48,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -163,6 +165,7 @@ fun KeyboardView(
 
     var leftHalfRect by remember { mutableStateOf<Rect?>(null) }
     var rightHalfRect by remember { mutableStateOf<Rect?>(null) }
+    var bottomBarRect by remember { mutableStateOf<Rect?>(null) }
     var duplicateRect by remember { mutableStateOf<Rect?>(null) }
     var contentTopPx by remember { mutableStateOf(0) }
     var contentBottomPx by remember { mutableStateOf(0) }
@@ -180,6 +183,7 @@ fun KeyboardView(
                 isSplitMode = showSplit,
                 leftHalfRect = leftHalfRect,
                 rightHalfRect = rightHalfRect,
+                bottomBarRect = if (showSplit) bottomBarRect else null,
                 duplicateBarRect = if (showDuplicateBar) duplicateRect else null,
             )
         )
@@ -214,7 +218,8 @@ fun KeyboardView(
             isLandscape -> SplitLayoutConfig.BASE_LANDSCAPE_KEY_HEIGHT_DP.dp
             else -> 48.dp
         }
-        val fixedSplitHeight = splitGeometry.fixedSplitHeightDp.dp
+        val fixedSplitUpperHeight = splitGeometry.fixedSplitUpperRowsHeightDp.dp
+        val fixedSplitBottomHeight = splitGeometry.fixedSplitBottomRowHeightDp.dp
         val fixedTopBarHeight = splitGeometry.fixedTopDuplicateBarHeightDp.dp
 
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -250,18 +255,31 @@ fun KeyboardView(
                 val splitRows: List<SplitKeyRow> = remember(layout, symbolsActive) {
                     layout.splitRows(symbolsActive)
                 }
+                val upperSplitRows = remember(splitRows) { splitRows.dropLast(1) }
+                val unifiedBottomKeys = remember(splitRows, layoutId) {
+                    val bottom = splitRows.last()
+                    val leftControls = bottom.left.filter { it.action != KeyAction.Space }
+                    val rightControls = bottom.right.filter { it.action != KeyAction.Space }
+                    val unifiedSpace = KeySpec(
+                        id = "${layoutId.code}_split_unified_space",
+                        action = KeyAction.Space,
+                        splitSide = dev.tyctyc.layouts.SplitSide.LEFT,
+                        weight = 4.6f,
+                    )
+                    leftControls + unifiedSpace + rightControls
+                }
 
-                // Fixed deterministic height from SplitGeometry so long text or large font sizes
-                // NEVER expand the split container or center slot.
+                // Upper 3 rows: fixed deterministic height from SplitGeometry so long text or
+                // large font sizes NEVER expand the split container or center slot.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(fixedSplitHeight)
+                        .height(fixedSplitUpperHeight)
                         .clipToBounds(),
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     SplitKeyboardHalf(
-                        rows = splitRows.map { it.left },
+                        rows = upperSplitRows.map { it.left },
                         layoutId = layoutId,
                         shifted = shifted,
                         symbolsActive = symbolsActive,
@@ -270,12 +288,14 @@ fun KeyboardView(
                         onKeyAction = onKeyAction,
                         modifier = Modifier
                             .weight(effectiveHalfFraction)
-                            .height(fixedSplitHeight)
+                            .height(fixedSplitUpperHeight)
                             .clip(RoundedCornerShape(topEnd = 12.dp))
                             .background(KeyboardBg)
                             .padding(
-                                horizontal = 4.dp,
-                                vertical = SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP.dp,
+                                start = 4.dp,
+                                end = 4.dp,
+                                top = SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP.dp,
+                                bottom = SplitLayoutConfig.SPLIT_ROW_SPACING_DP.dp,
                             )
                             .onGloballyPositioned { coords ->
                                 leftHalfRect = coords.toAndroidRect()
@@ -287,9 +307,9 @@ fun KeyboardView(
                         Box(
                             modifier = Modifier
                                 .weight(effectiveGapFraction)
-                                .height(fixedSplitHeight)
+                                .height(fixedSplitUpperHeight)
                                 .clipToBounds()
-                                .padding(horizontal = 4.dp),
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                         ) {
                             CenterFieldDuplicateSlot(
                                 layoutId = layoutId,
@@ -321,7 +341,7 @@ fun KeyboardView(
                     }
 
                     SplitKeyboardHalf(
-                        rows = splitRows.map { it.right },
+                        rows = upperSplitRows.map { it.right },
                         layoutId = layoutId,
                         shifted = shifted,
                         symbolsActive = symbolsActive,
@@ -330,18 +350,53 @@ fun KeyboardView(
                         onKeyAction = onKeyAction,
                         modifier = Modifier
                             .weight(effectiveHalfFraction)
-                            .height(fixedSplitHeight)
+                            .height(fixedSplitUpperHeight)
                             .clip(RoundedCornerShape(topStart = 12.dp))
                             .background(KeyboardBg)
                             .padding(
-                                horizontal = 4.dp,
-                                vertical = SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP.dp,
+                                start = 4.dp,
+                                end = 4.dp,
+                                top = SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP.dp,
+                                bottom = SplitLayoutConfig.SPLIT_ROW_SPACING_DP.dp,
                             )
                             .onGloballyPositioned { coords ->
                                 rightHalfRect = coords.toAndroidRect()
                                 publishBounds()
                             },
                     )
+                }
+
+                // BUG-04: Unified bottom row with a single long Space bar aligned with touchableRegion.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(fixedSplitBottomHeight)
+                        .clipToBounds()
+                        .background(KeyboardBg)
+                        .padding(
+                            start = 4.dp,
+                            end = 4.dp,
+                            bottom = SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP.dp,
+                        )
+                        .onGloballyPositioned { coords ->
+                            bottomBarRect = coords.toAndroidRect()
+                            publishBounds()
+                        },
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    unifiedBottomKeys.forEach { keySpec ->
+                        KeyCapButton(
+                            keySpec = keySpec,
+                            layoutId = layoutId,
+                            shifted = shifted,
+                            symbolsActive = symbolsActive,
+                            keyHeight = keyHeight,
+                            touchFeel = touchFeel,
+                            onKeyAction = onKeyAction,
+                            modifier = Modifier.weight(keySpec.weight),
+                        )
+                    }
                 }
             } else {
                 val activeRows: List<KeyRow> = remember(layout, symbolsActive) {
@@ -427,6 +482,7 @@ private fun CenterFieldDuplicateSlot(
     val currentOnScrubStateChanged by rememberUpdatedState(onScrubStateChanged)
 
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var viewportHeightPx by remember { mutableStateOf(0) }
     var caretVisible by remember { mutableStateOf(true) }
     var isScrubbing by remember { mutableStateOf(false) }
 
@@ -439,13 +495,25 @@ private fun CenterFieldDuplicateSlot(
         }
     }
 
-    // Keep the active caret / selection edge scrolled into view vertically inside the center slot.
-    LaunchedEffect(state.text, state.selectionStart, state.selectionEnd, textLayoutResult) {
+    // True TextArea vertical-only auto-scroll: only scroll when caret leaves the vertical viewport.
+    LaunchedEffect(state.text, state.selectionStart, state.selectionEnd, textLayoutResult, viewportHeightPx) {
         val layout = textLayoutResult ?: return@LaunchedEffect
+        if (viewportHeightPx <= 0) return@LaunchedEffect
         val safeIdx = state.caretIndex.coerceIn(0, state.text.length)
-        val cursorY = layout.getCursorRect(safeIdx).top.toInt()
-        val targetScroll = (cursorY - 24).coerceAtLeast(0).coerceAtMost(verticalScrollState.maxValue)
-        verticalScrollState.scrollTo(targetScroll)
+        val rect = layout.getCursorRect(safeIdx)
+        val cursorTop = rect.top.toInt()
+        val cursorBottom = rect.bottom.toInt()
+        val currentScroll = verticalScrollState.value
+        val margin = 8
+        val targetScroll = when {
+            cursorTop < currentScroll + margin -> (cursorTop - margin).coerceAtLeast(0)
+            cursorBottom > currentScroll + viewportHeightPx - margin ->
+                (cursorBottom - viewportHeightPx + margin).coerceIn(0, verticalScrollState.maxValue)
+            else -> currentScroll
+        }
+        if (targetScroll != currentScroll) {
+            verticalScrollState.scrollTo(targetScroll)
+        }
     }
 
     val annotatedPreview = remember(
@@ -534,13 +602,14 @@ private fun CenterFieldDuplicateSlot(
             }
         }
 
-        // Vertically scrollable multi-line preview with strict clipToBounds and horizontal scrubbing
+        // Vertically scrollable multi-line TextArea preview with strict clipToBounds (no horizontal scroll)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
                 .clipToBounds()
+                .onSizeChanged { viewportHeightPx = it.height }
                 .background(if (isScrubbing) Color(0x22669DF6) else Color(0xFF171A1E))
                 .pointerInput(Unit) {
                     val stepPx = with(density) { DuplicateScrubStepDp.toPx() }
@@ -622,6 +691,8 @@ private fun CenterFieldDuplicateSlot(
                 text = annotatedPreview,
                 style = previewTextStyle,
                 softWrap = true,
+                maxLines = Int.MAX_VALUE,
+                overflow = TextOverflow.Clip,
                 onTextLayout = { textLayoutResult = it },
                 modifier = Modifier
                     .fillMaxWidth()

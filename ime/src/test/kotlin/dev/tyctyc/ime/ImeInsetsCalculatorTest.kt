@@ -152,12 +152,14 @@ class ImeInsetsCalculatorTest {
             fallbackContentTopPx = 500,
             hasValidSplitRects = true,
             hasValidDuplicateRect = true,
+            hasValidBottomBarRect = true,
         )
 
         assertEquals(500, computed.contentTopInsets)
         assertEquals(500, computed.visibleTopInsets)
         assertEquals(TouchableMode.SPLIT_REGION, computed.touchableMode)
         assertEquals(true, computed.includeDuplicateInSplitRegion)
+        assertEquals(true, computed.includeBottomBarInSplitRegion)
         assertNull(computed.portraitTouchableBottomPx)
     }
 
@@ -169,7 +171,11 @@ class ImeInsetsCalculatorTest {
             duplicatePlacement = SplitDuplicatePlacement.CENTER_SLOT,
         )
         val geometry = baseConfig.computeGeometry(containerWidthDp = 840f)
-        val expectedFixedHeightDp = 42f * 1.10f * 4f + 5f * 3f + 6f * 2f
+        val expectedUpperHeightDp = 42f * 1.10f * 3f + 5f * 2f + 6f + 5f
+        val expectedBottomHeightDp = 42f * 1.10f + 6f
+        val expectedFixedHeightDp = expectedUpperHeightDp + expectedBottomHeightDp
+        assertEquals(expectedUpperHeightDp, geometry.fixedSplitUpperRowsHeightDp, 0.001f)
+        assertEquals(expectedBottomHeightDp, geometry.fixedSplitBottomRowHeightDp, 0.001f)
         assertEquals(expectedFixedHeightDp, geometry.fixedSplitHeightDp, 0.001f)
         assertEquals(42f, geometry.fixedTopDuplicateBarHeightDp, 0.001f)
 

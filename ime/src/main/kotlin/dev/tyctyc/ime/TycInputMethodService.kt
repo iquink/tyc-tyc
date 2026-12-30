@@ -41,6 +41,13 @@ import dev.tyctyc.ime.ui.KeyboardView
 import dev.tyctyc.layouts.KeyAction
 import dev.tyctyc.layouts.LayoutId
 import dev.tyctyc.layouts.TouchFeelConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * MVP-0 InputMethodService hosting the Jetpack Compose keyboard and pure-JVM hardware mapper.
@@ -57,6 +64,7 @@ class TycInputMethodService :
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateController = SavedStateRegistryController.create(this)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     override val viewModelStore: ViewModelStore = ViewModelStore()
     override val lifecycle: Lifecycle get() = lifecycleRegistry
     override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
@@ -102,9 +110,21 @@ class TycInputMethodService :
         hardwareKeyMapper = HardwareKeyMapper(
             profile = loaded.profile,
             initialLayout = initialSettings.activeLayout,
+            immediateAltGrTilde = initialSettings.immediateAltGrTilde,
         )
         isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         refreshPortraitBottomNavInset()
+
+        // BUG-01 fix: observe autoHideOnHardwareKeyboard at service level so toggling it
+        // immediately calls updateInputViewShown() even while the soft keyboard is hidden.
+        serviceScope.launch {
+            ImeSettingsStore.settings
+                .map { it.autoHideOnHardwareKeyboard }
+                .distinctUntilChanged()
+                .collect {
+                    updateInputViewShown()
+                }
+        }
     }
 
     override fun onCreateInputView(): View {
@@ -266,19 +286,29 @@ class TycInputMethodService :
         if (scrubEchoGuard.shouldIgnoreEcho(newSelStart, newSelEnd, SystemClock.uptimeMillis())) {
             return
         }
-        // Preserve directed anchor/activeEnd if host editor normalized a backward selection while anchor is locked.
+        // Preserve directed anchor/activeEnd if host editor normalized a backward or forward selection.
         val anchor = selectionAnchor
         if (selectionModeActive && anchor != null) {
             val minSel = minOf(newSelStart, newSelEnd)
             val maxSel = maxOf(newSelStart, newSelEnd)
-            if (anchor == maxSel && minSel < maxSel) {
-                trackedSelStart = maxSel
-                trackedSelEnd = minSel
-            } else {
-                trackedSelStart = newSelStart
-                trackedSelEnd = newSelEnd
+            when {
+                anchor == maxSel && minSel < maxSel -> {
+                    trackedSelStart = maxSel
+                    trackedSelEnd = minSel
+                }
+                anchor == minSel && minSel < maxSel -> {
+                    trackedSelStart = minSel
+                    trackedSelEnd = maxSel
+                }
+                else -> {
+                    trackedSelStart = newSelStart
+                    trackedSelEnd = newSelEnd
+                }
             }
         } else {
+            if (newSelStart == newSelEnd) {
+                selectionAnchor = null
+            }
             trackedSelStart = newSelStart
             trackedSelEnd = newSelEnd
         }
@@ -298,16 +328,20 @@ class TycInputMethodService :
     }
 
     /**
-     * Supports auto-hiding the soft keyboard when an external hardware keyboard is connected.
+     * BUG-01 fix: delegates to [HardwareKeyboardVisibilityPolicy] so disabling
+     * `autoHideOnHardwareKeyboard` keeps the soft keyboard available even when a physical
+     * keyboard is connected (overriding AOSP's default `super.onEvaluateInputViewShown() == false`).
      */
     override fun onEvaluateInputViewShown(): Boolean {
         val settings = ImeSettingsStore.settings.value
-        val hardwareConnected =
-            resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-        if (settings.autoHideOnHardwareKeyboard && hardwareConnected) {
-            return false
-        }
-        return super.onEvaluateInputViewShown()
+        val config = resources.configuration
+        val hasHardwareKeyboard = config.keyboard != Configuration.KEYBOARD_NOKEYS &&
+            config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+        return HardwareKeyboardVisibilityPolicy.shouldShowInputView(
+            autoHideOnHardwareKeyboard = settings.autoHideOnHardwareKeyboard,
+            hasHardwareKeyboard = hasHardwareKeyboard,
+            superResult = super.onEvaluateInputViewShown(),
+        )
     }
 
     /**
@@ -335,6 +369,7 @@ class TycInputMethodService :
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         viewModelStore.clear()
         super.onDestroy()
@@ -391,6 +426,7 @@ class TycInputMethodService :
         syncHardwareProfileIfChanged()
         val settings = ImeSettingsStore.settings.value
         hardwareKeyMapper.setLayout(settings.activeLayout)
+        hardwareKeyMapper.setImmediateAltGrTilde(settings.immediateAltGrTilde)
 
         val hwEvent = AndroidKeyEventAdapter.fromAndroid(androidEvent)
         val result = hardwareKeyMapper.handle(hwEvent)
@@ -658,6 +694,7 @@ class TycInputMethodService :
         val settings = ImeSettingsStore.settings.value
         val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
         if (sensitiveNow) return
+        selectionAnchor = null
 
         scrubEchoGuard.onBatchEnqueued()
         inputConnectionQueue.enqueue { ic ->
@@ -665,11 +702,18 @@ class TycInputMethodService :
                 ic.finishComposingText()
                 val rawIc = currentInputConnection
                 val updated = if (rawIc != null && trackedSelStart >= 0 && trackedSelEnd >= 0) {
-                    val anchor = selectionAnchor ?: trackedSelStart
+                    val anchor = if (selectionModeActive) {
+                        selectionAnchor ?: trackedSelStart
+                    } else {
+                        trackedSelStart
+                    }
                     val activeEnd = trackedSelEnd
-                    selectionAnchor = anchor
+                    if (selectionModeActive) {
+                        selectionAnchor = anchor
+                    }
 
-                    val readCount = (kotlin.math.abs(steps) * 2).coerceAtLeast(8)
+                    val expectedSelLen = kotlin.math.abs(activeEnd - anchor)
+                    val readCount = (kotlin.math.abs(steps) * 2 + expectedSelLen + 8).coerceAtLeast(16)
                     val before = ic.getTextBeforeCursor(readCount, 0)
                     val selected = ic.getSelectedText(0)
                     val after = ic.getTextAfterCursor(readCount, 0)
@@ -734,6 +778,7 @@ class TycInputMethodService :
         val settings = ImeSettingsStore.settings.value
         val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
         if (sensitiveNow) return
+        selectionAnchor = null
 
         scrubEchoGuard.onBatchEnqueued()
         inputConnectionQueue.enqueue { ic ->

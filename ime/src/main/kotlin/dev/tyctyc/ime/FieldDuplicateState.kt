@@ -376,6 +376,9 @@ object FieldDuplicateSync {
     /**
      * Extends or shrinks a selection using surrounding `InputConnection` slices
      * (`getTextBeforeCursor` + `getSelectedText` + `getTextAfterCursor`).
+     *
+     * BUG-05 fix: handles stale/null `selectedText` during rapid rightward extension without
+     * rolling `activeEnd` backwards toward the anchor.
      */
     fun extendSelectionWithSurrounding(
         anchor: Int,
@@ -390,27 +393,72 @@ object FieldDuplicateSync {
         }
         val safeAnchor = anchor.coerceAtLeast(0)
         val safeActive = activeEnd.coerceAtLeast(0)
+        if (steps == 0) return SelectionRange(start = safeAnchor, end = safeActive)
+
         val minSel = minOf(safeAnchor, safeActive)
+        val maxSel = maxOf(safeAnchor, safeActive)
+        val expectedSelectedLen = maxSel - minSel
 
         val rawBefore = stripLeadingLowSurrogate(beforeMinSelection?.toString().orEmpty())
         val rawSelected = selectedText?.toString().orEmpty()
         val rawAfter = stripTrailingHighSurrogate(afterMaxSelection?.toString().orEmpty())
 
-        val combined = rawBefore + rawSelected + rawAfter
-        val windowOrigin = (minSel - rawBefore.length).coerceAtLeast(0)
-        val localAnchor = (safeAnchor - windowOrigin).coerceIn(0, combined.length)
-        val localActive = (safeActive - windowOrigin).coerceIn(0, combined.length)
+        // Fast & exact path when extending RIGHT from anchor (or collapsed caret):
+        // never depends on rawSelected matching expectedSelectedLen (immune to stale Binder IPC).
+        if (steps > 0 && safeActive >= safeAnchor) {
+            val staleGap = (expectedSelectedLen - rawSelected.length).coerceAtLeast(0)
+            if (staleGap <= rawAfter.length) {
+                var posInAfter = alignToUtf16Boundary(rawAfter, staleGap, preferForward = true)
+                var remaining = steps
+                var advanced = 0
+                while (remaining > 0 && posInAfter < rawAfter.length) {
+                    val delta = forwardStepCodeUnits(rawAfter.subSequence(posInAfter, rawAfter.length))
+                    if (delta <= 0) break
+                    posInAfter = (posInAfter + delta).coerceAtMost(rawAfter.length)
+                    advanced += delta
+                    remaining -= 1
+                }
+                return SelectionRange(start = safeAnchor, end = safeActive + advanced)
+            }
+            return SelectionRange(start = safeAnchor, end = safeActive)
+        }
 
-        val updatedLocal = extendSelectionInText(
-            text = combined,
-            anchor = localAnchor,
-            activeEnd = localActive,
-            steps = steps,
-        )
-        return SelectionRange(
-            start = safeAnchor,
-            end = (windowOrigin + updatedLocal.end).coerceAtLeast(0),
-        )
+        // Fast & exact path when extending LEFT from anchor (or collapsed caret):
+        if (steps < 0 && safeActive <= safeAnchor) {
+            var posInBefore = rawBefore.length
+            var remaining = abs(steps)
+            var retreated = 0
+            while (remaining > 0 && posInBefore > 0) {
+                val delta = backwardStepCodeUnits(rawBefore.subSequence(0, posInBefore))
+                if (delta <= 0) break
+                posInBefore = (posInBefore - delta).coerceAtLeast(0)
+                retreated += delta
+                remaining -= 1
+            }
+            return SelectionRange(start = safeAnchor, end = (safeActive - retreated).coerceAtLeast(0))
+        }
+
+        // Shrinking or crossing anchor when selected slice length matches tracked selection:
+        if (rawSelected.length == expectedSelectedLen) {
+            val combined = rawBefore + rawSelected + rawAfter
+            val windowOrigin = (minSel - rawBefore.length).coerceAtLeast(0)
+            val localAnchor = (safeAnchor - windowOrigin).coerceIn(0, combined.length)
+            val localActive = (safeActive - windowOrigin).coerceIn(0, combined.length)
+            val updatedLocal = extendSelectionInText(
+                text = combined,
+                anchor = localAnchor,
+                activeEnd = localActive,
+                steps = steps,
+            )
+            return SelectionRange(
+                start = safeAnchor,
+                end = (windowOrigin + updatedLocal.end).coerceAtLeast(0),
+            )
+        }
+
+        // Stale selectedText fallback when shrinking: step safely without snapping back to anchor.
+        val fallbackEnd = (safeActive + steps).coerceAtLeast(0)
+        return SelectionRange(start = safeAnchor, end = fallbackEnd)
     }
 
     /**
