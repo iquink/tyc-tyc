@@ -155,7 +155,12 @@ fun KeyboardView(
     val resolvedDuplicateState = if (isSensitiveInput) {
         FieldDuplicateState.EMPTY
     } else if (duplicateTextMode == DuplicateTextMode.WINDOWED) {
-        FieldDuplicateSync.trimStateToVisibleLimit(baseDuplicateState, duplicateVisibleCharsLimit)
+        FieldDuplicateSync.trimStateToVisibleLimit(
+            state = baseDuplicateState,
+            visibleCharsLimit = duplicateVisibleCharsLimit,
+            previousWindowOrigin = baseDuplicateState.windowOrigin,
+            preserveWindowOrigin = directDuplicateEditEnabled,
+        )
     } else {
         baseDuplicateState
     }
@@ -512,6 +517,7 @@ private fun CenterFieldDuplicateSlot(
     var viewportHeightPx by remember { mutableStateOf(0) }
     var caretVisible by remember { mutableStateOf(true) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var lastAutoScrolledStateKey by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
 
     LaunchedEffect(state.text, state.selectionStart, state.selectionEnd, isScrubbing, selectionModeActive) {
         caretVisible = true
@@ -522,10 +528,17 @@ private fun CenterFieldDuplicateSlot(
         }
     }
 
-    // True TextArea vertical-only auto-scroll: only scroll when caret leaves the vertical viewport.
+    // True TextArea vertical-only auto-scroll:
+    // - Never triggers any InputConnection refresh on verticalScroll frames.
+    // - Never snaps scroll back to the end of the field while user is scrolling or when only
+    //   layout/viewport/revision updates without an actual text or caret change.
     LaunchedEffect(state.text, state.selectionStart, state.selectionEnd, textLayoutResult, viewportHeightPx) {
         val layout = textLayoutResult ?: return@LaunchedEffect
-        if (viewportHeightPx <= 0) return@LaunchedEffect
+        if (viewportHeightPx <= 0 || verticalScrollState.isScrollInProgress) return@LaunchedEffect
+        val currentKey = Triple(state.text, state.selectionStart, state.selectionEnd)
+        if (lastAutoScrolledStateKey == currentKey) return@LaunchedEffect
+        lastAutoScrolledStateKey = currentKey
+
         val safeIdx = state.caretIndex.coerceIn(0, state.text.length)
         val rect = layout.getCursorRect(safeIdx)
         val cursorTop = rect.top.toInt()
@@ -663,6 +676,7 @@ private fun CenterFieldDuplicateSlot(
 
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        val wasScrollingOnDown = verticalScrollState.isScrollInProgress
                         val tf = currentTouchFeel
                         val verticalCancelPx = with(density) { tf.cancelSlopDp.dp.toPx() }
                         var prevX = down.position.x
@@ -732,6 +746,8 @@ private fun CenterFieldDuplicateSlot(
                                 !active &&
                                 releasedCleanly &&
                                 !movedBeyondTapSlop &&
+                                !wasScrollingOnDown &&
+                                !verticalScrollState.isScrollInProgress &&
                                 currentDirectEditEnabled &&
                                 !currentIsSensitive
                             ) {

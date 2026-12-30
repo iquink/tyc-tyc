@@ -144,13 +144,12 @@ class TycInputMethodService :
                 val settings by ImeSettingsStore.settings.collectAsState()
                 val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
 
-                // Keep real IME preview synced whenever duplicate/split settings change live.
+                // Refresh real IME preview only on mode/limit/visibility/security/orientation changes
+                // (never on verticalScroll frames or pure visual styling changes).
                 LaunchedEffect(
                     settings.duplicateTextMode,
                     settings.duplicateVisibleCharsLimit,
                     settings.duplicateWindowLimitChars,
-                    settings.duplicateFontSizeSp,
-                    settings.splitLayoutConfig,
                     settings.fieldDuplicateEnabled,
                     settings.landscapeSplitEnabled,
                     settings.enableDirectDuplicateEdit,
@@ -1029,11 +1028,14 @@ class TycInputMethodService :
                 return@enqueue
             }
 
-            // Snapshot selection/composing inside FIFO queue so preview never lags behind setSelection.
+            // Snapshot selection/composing/windowOrigin inside FIFO queue so preview never lags
+            // behind setSelection and keeps the active windowOrigin anchored across syncs.
             val selStartSnapshot = trackedSelStart
             val selEndSnapshot = trackedSelEnd
             val compStartSnapshot = trackedCandidatesStart
             val compEndSnapshot = trackedCandidatesEnd
+            val currentOriginSnapshot = localEditBridge.windowOrigin
+            val preserveOriginSnapshot = ImeSettingsStore.settings.value.enableDirectDuplicateEdit
 
             val nextState = FieldDuplicateSync.loadSnapshot(
                 mode = modeSnapshot,
@@ -1044,6 +1046,8 @@ class TycInputMethodService :
                 composingEnd = compEndSnapshot,
                 isSensitive = false,
                 visibleCharsLimit = visibleLimitSnapshot,
+                previousWindowOrigin = currentOriginSnapshot,
+                preserveWindowOrigin = preserveOriginSnapshot,
                 readExtractedFullText = {
                     val req = ExtractedTextRequest().apply {
                         hintMaxChars = FieldDuplicateSync.FULL_TEXT_MAX_CHARS

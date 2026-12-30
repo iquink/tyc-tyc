@@ -306,4 +306,209 @@ class LocalEditBridgeTest {
         val enabled = defaults.copy(enableDirectDuplicateEdit = true).sanitized()
         assertTrue(enabled.enableDirectDuplicateEdit)
     }
+
+    @Test
+    fun `reconcileRemoteSnapshot preserves windowOrigin when remote snapshot omits origin and does not snap caret to end`() {
+        val coordinator = DuplicateRevisionCoordinator()
+        val bridge = LocalEditBridge(coordinator)
+
+        val gen = bridge.fieldGeneration
+        val rev1 = coordinator.nextRevision(DuplicateSyncSource.PREVIEW_REFRESH)
+        val seeded = bridge.reconcileRemoteSnapshot(
+            remoteState = FieldDuplicateState(
+                text = "Первая строка↵Вторая строка",
+                selectionStart = 6,
+                selectionEnd = 6,
+                windowOrigin = 240,
+            ),
+            candidateGeneration = gen,
+            candidateRevision = rev1,
+            source = DuplicateSyncSource.PREVIEW_REFRESH,
+        )
+        assertTrue(seeded.accepted)
+        assertEquals(240, bridge.windowOrigin)
+
+        // Newer remote snapshot with unknown windowOrigin (-1) and unknown selection (-1)
+        val rev2 = coordinator.nextRevision(DuplicateSyncSource.SELECTION_ECHO)
+        val reconciled = bridge.reconcileRemoteSnapshot(
+            remoteState = FieldDuplicateState(
+                text = "Первая строка↵Вторая строка",
+                selectionStart = -1,
+                selectionEnd = -1,
+                windowOrigin = -1,
+            ),
+            candidateGeneration = gen,
+            candidateRevision = rev2,
+            source = DuplicateSyncSource.SELECTION_ECHO,
+        )
+        assertTrue(reconciled.accepted)
+        assertEquals(gen, bridge.fieldGeneration)
+        assertEquals(240, bridge.windowOrigin)
+        assertEquals(6, bridge.selectionStart)
+        assertEquals(6, bridge.selectionEnd)
+    }
+
+    @Test
+    fun `reconcileRemoteSnapshot rejects equal revision while active LOCAL_EDIT buffer is held`() {
+        val coordinator = DuplicateRevisionCoordinator()
+        val bridge = LocalEditBridge(coordinator)
+
+        val gen = bridge.fieldGeneration
+        val seedRev = coordinator.nextRevision(DuplicateSyncSource.PREVIEW_REFRESH)
+        bridge.reconcileRemoteSnapshot(
+            remoteState = FieldDuplicateState(
+                text = "Hello",
+                selectionStart = 5,
+                selectionEnd = 5,
+                windowOrigin = 120,
+            ),
+            candidateGeneration = gen,
+            candidateRevision = seedRev,
+            source = DuplicateSyncSource.PREVIEW_REFRESH,
+        )
+
+        val localEdit = bridge.applyLocalCommit(" world")
+        assertNotNull(localEdit)
+        val localRev = localEdit!!.revision
+        assertEquals("Hello world", bridge.text)
+        assertEquals(120, bridge.windowOrigin)
+
+        // Equal revision must NOT overwrite active LOCAL_EDIT buffer
+        val sameRevResult = bridge.reconcileRemoteSnapshot(
+            remoteState = FieldDuplicateState(
+                text = "Hello",
+                selectionStart = 5,
+                selectionEnd = 5,
+                windowOrigin = 999,
+            ),
+            candidateGeneration = gen,
+            candidateRevision = localRev,
+            source = DuplicateSyncSource.SELECTION_ECHO,
+        )
+        assertFalse(sameRevResult.accepted)
+        assertEquals("Hello world", bridge.text)
+        assertEquals(120, bridge.windowOrigin)
+
+        // Strictly newer revision IS accepted
+        val newerRev = coordinator.nextRevision(DuplicateSyncSource.SELECTION_ECHO)
+        val accepted = bridge.reconcileRemoteSnapshot(
+            remoteState = FieldDuplicateState(
+                text = "Hello world!",
+                selectionStart = 12,
+                selectionEnd = 12,
+                windowOrigin = 120,
+            ),
+            candidateGeneration = gen,
+            candidateRevision = newerRev,
+            source = DuplicateSyncSource.SELECTION_ECHO,
+        )
+        assertTrue(accepted.accepted)
+        assertEquals("Hello world!", bridge.text)
+        assertEquals(120, bridge.windowOrigin)
+    }
+
+    @Test
+    fun `loadSnapshot preserves previousWindowOrigin without jumping to end of field during scroll`() {
+        val longText = buildString {
+            repeat(120) { append("0123456789") } // 1200 chars
+        }
+
+        // Unknown selection (-1, -1) with active previousWindowOrigin = 150 must stay anchored at 150, NOT jump to end
+        val unknownSelSnapshot = FieldDuplicateSync.loadSnapshot(
+            mode = DuplicateTextMode.WINDOWED,
+            windowLimitChars = 450,
+            visibleCharsLimit = 200,
+            rawSelStart = -1,
+            rawSelEnd = -1,
+            isSensitive = false,
+            previousWindowOrigin = 150,
+            preserveWindowOrigin = true,
+            readExtractedFullText = { longText },
+            readSurrounding = { _, _ -> Triple(null, null, null) },
+        )
+        assertEquals(150, unknownSelSnapshot.windowOrigin)
+        assertEquals(longText.substring(150, 350), unknownSelSnapshot.text)
+
+        // Tapping near top edge of active window (doc offset 154 inside 150..350) keeps windowOrigin = 150
+        val nearEdgeSnapshot = FieldDuplicateSync.loadSnapshot(
+            mode = DuplicateTextMode.WINDOWED,
+            windowLimitChars = 450,
+            visibleCharsLimit = 200,
+            rawSelStart = 154,
+            rawSelEnd = 154,
+            isSensitive = false,
+            previousWindowOrigin = 150,
+            preserveWindowOrigin = true,
+            readExtractedFullText = { longText },
+            readSurrounding = { before, after ->
+                val bStart = (154 - before).coerceAtLeast(0)
+                val aEnd = (154 + after).coerceAtMost(longText.length)
+                Triple(longText.substring(bStart, 154), "", longText.substring(154, aEnd))
+            },
+        )
+        assertEquals(150, nearEdgeSnapshot.windowOrigin)
+        assertEquals(4, nearEdgeSnapshot.caretIndex)
+        assertEquals(longText.substring(150, 350), nearEdgeSnapshot.text)
+    }
+
+    @Test
+    fun `tap followed by UTF-16 commit and delete preserves windowOrigin and updates exact document offsets`() {
+        val coordinator = DuplicateRevisionCoordinator()
+        val bridge = LocalEditBridge(coordinator)
+        val gen = bridge.fieldGeneration
+        val seedRev = coordinator.nextRevision(DuplicateSyncSource.PREVIEW_REFRESH)
+
+        // "АБ" (2) + "🚀" (2) + "ВГ" (2) + "🧪" (2) + "ДЕ" (2) = 10 UTF-16 code units
+        bridge.reconcileRemoteSnapshot(
+            remoteState = FieldDuplicateState(
+                text = "АБ🚀ВГ🧪ДЕ",
+                selectionStart = 10,
+                selectionEnd = 10,
+                windowOrigin = 50,
+            ),
+            candidateGeneration = gen,
+            candidateRevision = seedRev,
+            source = DuplicateSyncSource.PREVIEW_REFRESH,
+        )
+
+        // Tap inside surrogate pair "🚀" (offset 3 -> snaps cleanly to 2, doc offset 52)
+        val tap1 = bridge.applyLocalTapSelection(localOffset = 3)
+        assertNotNull(tap1)
+        assertEquals(2, tap1!!.state.caretIndex)
+        assertEquals(50, bridge.windowOrigin)
+        assertEquals(LocalEditOp.SetSelection(52, 52), tap1.operation)
+
+        // Insert "Ж" at tapped position
+        val inserted = bridge.applyLocalCommit("Ж")
+        assertNotNull(inserted)
+        assertEquals("АБЖ🚀ВГ🧪ДЕ", inserted!!.state.text)
+        assertEquals(3, inserted.state.caretIndex)
+        assertEquals(50, bridge.windowOrigin)
+        assertEquals(53, inserted.documentSelEnd)
+
+        // Tap right after "🚀" (offset 5 -> doc offset 55) and delete 1 code point backward -> deletes full "🚀"
+        val tap2 = bridge.applyLocalTapSelection(localOffset = 5)
+        assertNotNull(tap2)
+        assertEquals(5, tap2!!.state.caretIndex)
+        assertEquals(LocalEditOp.SetSelection(55, 55), tap2.operation)
+
+        val deleted = bridge.applyLocalDelete(backwardCodePoints = 1)
+        assertNotNull(deleted)
+        assertEquals("АБЖВГ🧪ДЕ", deleted!!.state.text)
+        assertEquals(3, deleted.state.caretIndex)
+        assertEquals(50, bridge.windowOrigin)
+        assertEquals(53, deleted.documentSelEnd)
+        assertEquals(LocalEditOp.DeleteBackward(codeUnits = 2, codePoints = 1), deleted.operation)
+        assertEquals(gen, bridge.fieldGeneration)
+        // Verify no lone surrogate remains
+        for (i in deleted.state.text.indices) {
+            val ch = deleted.state.text[i]
+            if (Character.isHighSurrogate(ch)) {
+                assertTrue(i + 1 < deleted.state.text.length && Character.isLowSurrogate(deleted.state.text[i + 1]))
+            }
+            if (Character.isLowSurrogate(ch)) {
+                assertTrue(i - 1 >= 0 && Character.isHighSurrogate(deleted.state.text[i - 1]))
+            }
+        }
+    }
 }

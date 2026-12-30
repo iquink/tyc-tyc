@@ -247,9 +247,17 @@ object FieldDuplicateSync {
     fun trimStateToVisibleLimit(
         state: FieldDuplicateState,
         visibleCharsLimit: Int,
+        previousWindowOrigin: Int = -1,
+        preserveWindowOrigin: Boolean = false,
     ): FieldDuplicateState {
         val clampedVisible = clampVisibleCharsLimit(visibleCharsLimit)
         if (state.text.length <= clampedVisible) return state
+        val relativePrevOrigin = when {
+            previousWindowOrigin >= 0 && state.windowOrigin >= 0 ->
+                (previousWindowOrigin - state.windowOrigin).coerceAtLeast(0)
+            previousWindowOrigin >= 0 -> previousWindowOrigin
+            else -> -1
+        }
         val trimmed = buildFromFullText(
             fullText = state.text,
             rawSelStart = state.selectionStart,
@@ -258,6 +266,8 @@ object FieldDuplicateSync {
             composingEnd = state.composingEnd,
             maxCodeUnits = clampedVisible,
             isSensitive = false,
+            previousWindowOrigin = relativePrevOrigin,
+            preserveWindowOrigin = preserveWindowOrigin,
         )
         val combinedOrigin = when {
             state.windowOrigin >= 0 && trimmed.windowOrigin >= 0 -> state.windowOrigin + trimmed.windowOrigin
@@ -290,6 +300,8 @@ object FieldDuplicateSync {
         composingEnd: Int = -1,
         isSensitive: Boolean = false,
         visibleCharsLimit: Int = windowLimitChars,
+        previousWindowOrigin: Int = -1,
+        preserveWindowOrigin: Boolean = false,
         readExtractedFullText: () -> String?,
         readSurrounding: (beforeChars: Int, afterChars: Int) -> Triple<CharSequence?, CharSequence?, CharSequence?>,
     ): FieldDuplicateState {
@@ -313,13 +325,28 @@ object FieldDuplicateSync {
                     composingEnd = composingEnd,
                     maxCodeUnits = FULL_TEXT_MAX_CHARS,
                     isSensitive = false,
+                    previousWindowOrigin = previousWindowOrigin,
+                    preserveWindowOrigin = preserveWindowOrigin,
                 )
             }
             // Seamless fallback to WINDOWED when full text snapshot is unavailable.
         }
 
         val loadBudget = clampWindowLimitChars(maxOf(clampedWindowLimit, clampedVisibleLimit))
-        val (beforeBudget, afterBudget) = computeWindowBudget(loadBudget)
+        val (baseBeforeBudget, baseAfterBudget) = computeWindowBudget(loadBudget)
+        // When preserving an anchored windowOrigin, ensure both sides cover at least
+        // clampedVisibleLimit so tapping near the top or bottom edge of the window never
+        // truncates the opposite edge and shifts windowOrigin.
+        val beforeBudget = if (preserveWindowOrigin && previousWindowOrigin >= 0) {
+            maxOf(baseBeforeBudget, clampedVisibleLimit)
+        } else {
+            baseBeforeBudget
+        }
+        val afterBudget = if (preserveWindowOrigin && previousWindowOrigin >= 0) {
+            maxOf(baseAfterBudget, clampedVisibleLimit)
+        } else {
+            baseAfterBudget
+        }
         val surrounding = try {
             readSurrounding(beforeBudget, afterBudget)
         } catch (_: Throwable) {
@@ -337,7 +364,12 @@ object FieldDuplicateSync {
                 composingEnd = composingEnd,
                 isSensitive = false,
             )
-            return trimStateToVisibleLimit(rawState, clampedVisibleLimit)
+            return trimStateToVisibleLimit(
+                state = rawState,
+                visibleCharsLimit = clampedVisibleLimit,
+                previousWindowOrigin = previousWindowOrigin,
+                preserveWindowOrigin = preserveWindowOrigin,
+            )
         }
 
         val fallbackExtracted = try {
@@ -353,6 +385,8 @@ object FieldDuplicateSync {
             composingEnd = composingEnd,
             maxCodeUnits = clampedVisibleLimit,
             isSensitive = false,
+            previousWindowOrigin = previousWindowOrigin,
+            preserveWindowOrigin = preserveWindowOrigin,
         )
     }
 
@@ -753,6 +787,7 @@ object FieldDuplicateSync {
         maxCodeUnits: Int = DEFAULT_MAX_CODE_UNITS,
         isSensitive: Boolean = false,
         previousWindowOrigin: Int = -1,
+        preserveWindowOrigin: Boolean = false,
     ): FieldDuplicateState {
         if (isSensitive) return FieldDuplicateState.EMPTY
 
@@ -764,8 +799,13 @@ object FieldDuplicateSync {
             composingEnd = composingEnd,
         )
         val sanitized = normalized.text
+        val hasExplicitSelection = normalized.selectionStart >= 0 || normalized.selectionEnd >= 0
         val clampedStart = if (normalized.selectionStart >= 0) {
             alignToUtf16Boundary(sanitized, normalized.selectionStart, preferForward = false)
+        } else if (previousWindowOrigin >= 0) {
+            // Do not snap caret/window to the end of the field when selection is unknown and a
+            // previous scroll window origin is active.
+            alignToUtf16Boundary(sanitized, previousWindowOrigin, preferForward = false)
         } else {
             sanitized.length
         }
@@ -787,9 +827,15 @@ object FieldDuplicateSync {
             val canKeepPreviousWindow = previousWindowOrigin >= 0 && run {
                 val prevStart = previousWindowOrigin.coerceIn(0, maxValidStart)
                 val prevEnd = (prevStart + maxCodeUnits).coerceAtMost(sanitized.length)
-                val leftLimit = if (prevStart == 0) 0 else prevStart + edgeMargin
-                val rightLimit = if (prevEnd == sanitized.length) sanitized.length else prevEnd - edgeMargin
-                clampedEnd in leftLimit..rightLimit
+                if (!hasExplicitSelection) {
+                    true
+                } else if (preserveWindowOrigin) {
+                    clampedEnd in prevStart..prevEnd
+                } else {
+                    val leftLimit = if (prevStart == 0) 0 else prevStart + edgeMargin
+                    val rightLimit = if (prevEnd == sanitized.length) sanitized.length else prevEnd - edgeMargin
+                    clampedEnd in leftLimit..rightLimit
+                }
             }
 
             windowStart = if (canKeepPreviousWindow) {

@@ -68,6 +68,7 @@ class LocalEditBridge(
     val text: String get() = state.text
     val selectionStart: Int get() = state.selectionStart
     val selectionEnd: Int get() = state.selectionEnd
+    val windowOrigin: Int get() = state.windowOrigin
     val fieldGeneration: Long get() = coordinator.fieldGeneration
     val revision: Long get() = coordinator.currentRevision
 
@@ -348,7 +349,12 @@ class LocalEditBridge(
      * - If [isSensitive] is true, clears the buffer and rejects the snapshot.
      * - If [candidateGeneration] does not match [fieldGeneration] or [candidateRevision] is older
      *   than [revision], keeps the fresher local buffer untouched (`accepted = false`).
-     * - Otherwise adopts the remote snapshot cleanly (`accepted = true`).
+     * - When the active local buffer holds an un-superseded [DuplicateSyncSource.LOCAL_EDIT], a
+     *   remote snapshot must carry a strictly newer [candidateRevision] (`> state.revision`) to
+     *   overwrite it; equal or older revisions are rejected.
+     * - Preserves the active [windowOrigin] (within the same [fieldGeneration]) whenever the remote
+     *   snapshot does not provide one (`windowOrigin < 0`) and never snaps an unknown selection
+     *   (`selectionStart/End < 0`) to the end of the field.
      */
     fun reconcileRemoteSnapshot(
         remoteState: FieldDuplicateState,
@@ -375,6 +381,14 @@ class LocalEditBridge(
                 revision = coordinator.currentRevision,
             )
         }
+        if (state.syncSource == DuplicateSyncSource.LOCAL_EDIT && candidateRevision <= state.revision) {
+            return ReconcileResult(
+                accepted = false,
+                state = state,
+                fieldGeneration = coordinator.fieldGeneration,
+                revision = coordinator.currentRevision,
+            )
+        }
 
         val normalized = FieldDuplicateSync.normalizeLineBreaks(
             rawText = remoteState.text,
@@ -383,16 +397,49 @@ class LocalEditBridge(
             composingStart = remoteState.composingStart,
             composingEnd = remoteState.composingEnd,
         )
+        val resolvedOrigin = if (remoteState.windowOrigin >= 0) {
+            remoteState.windowOrigin
+        } else {
+            state.windowOrigin
+        }
+        val hasExplicitSelection = normalized.selectionStart >= 0 && normalized.selectionEnd >= 0
+        val resolvedSelStart = if (hasExplicitSelection) {
+            FieldDuplicateSync.alignToUtf16Boundary(
+                text = normalized.text,
+                offset = normalized.selectionStart,
+                preferForward = false,
+            )
+        } else {
+            FieldDuplicateSync.alignToUtf16Boundary(
+                text = normalized.text,
+                offset = state.selectionStart,
+                preferForward = false,
+            )
+        }
+        val resolvedSelEnd = if (hasExplicitSelection) {
+            FieldDuplicateSync.alignToUtf16Boundary(
+                text = normalized.text,
+                offset = normalized.selectionEnd,
+                preferForward = normalized.selectionEnd >= resolvedSelStart,
+            )
+        } else {
+            FieldDuplicateSync.alignToUtf16Boundary(
+                text = normalized.text,
+                offset = state.selectionEnd,
+                preferForward = state.selectionEnd >= resolvedSelStart,
+            )
+        }
         val appliedRev = coordinator.adoptRevision(candidateRevision, source)
         val acceptedState = remoteState.copy(
             text = normalized.text,
-            selectionStart = normalized.selectionStart,
-            selectionEnd = normalized.selectionEnd,
+            selectionStart = resolvedSelStart,
+            selectionEnd = resolvedSelEnd,
             composingStart = normalized.composingStart,
             composingEnd = normalized.composingEnd,
             hasComposing = remoteState.hasComposing &&
                 normalized.composingStart >= 0 &&
                 normalized.composingEnd > normalized.composingStart,
+            windowOrigin = resolvedOrigin,
             revision = appliedRev,
             syncSource = source,
         )
