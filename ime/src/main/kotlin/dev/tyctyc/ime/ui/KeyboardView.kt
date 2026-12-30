@@ -60,7 +60,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -76,7 +75,6 @@ import dev.tyctyc.ime.DuplicateContextAction
 import dev.tyctyc.ime.DuplicateTextMode
 import dev.tyctyc.ime.FieldDuplicateState
 import dev.tyctyc.ime.FieldDuplicateSync
-import dev.tyctyc.ime.KeyGlyphSizing
 import dev.tyctyc.ime.KeyboardInsetsBounds
 import dev.tyctyc.ime.LocalEditBridge
 import dev.tyctyc.ime.ResolvedSelectionHandles
@@ -2031,9 +2029,8 @@ private fun KeyCapButton(
     }
 
     val visualInset = (touchFeel.hitSlopDp / 3f).coerceAtMost(3f).dp
-    val label = keySpec.displayLabel(shifted = shifted, symbolsActive = symbolsActive, layoutId = layoutId)
 
-    BoxWithConstraints(
+    Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .height(keyHeight)
@@ -2098,32 +2095,14 @@ private fun KeyCapButton(
             }
             .padding(visualInset)
             .clip(RoundedCornerShape(7.dp))
-            .clipToBounds()
-            .background(bgColor)
-            .padding(
-                horizontal = KeyGlyphSizing.HORIZONTAL_SAFE_PADDING_DP.dp,
-                vertical = KeyGlyphSizing.VERTICAL_SAFE_PADDING_DP.dp,
-            ),
+            .background(bgColor),
     ) {
-        val glyphSp = KeyGlyphSizing.computeFontSizeSp(
-            keyWidthDp = maxWidth.value + (visualInset.value + KeyGlyphSizing.HORIZONTAL_SAFE_PADDING_DP) * 2f,
-            keyHeightDp = keyHeight.value,
-            visualInsetDp = visualInset.value,
-            label = label,
-            isActionKey = isActionKey,
-        )
         Text(
-            text = label,
+            text = keySpec.displayLabel(shifted = shifted, symbolsActive = symbolsActive, layoutId = layoutId),
             color = KeyTextColor,
-            style = TextStyle(
-                fontSize = glyphSp.sp,
-                lineHeight = (glyphSp * 1.12f).sp,
-                fontWeight = if (isActionKey) FontWeight.Medium else FontWeight.Normal,
-                platformStyle = PlatformTextStyle(includeFontPadding = false),
-            ),
+            fontSize = if (isActionKey) 13.sp else 17.sp,
+            fontWeight = if (isActionKey) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Clip,
         )
     }
 }
