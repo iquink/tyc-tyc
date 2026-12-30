@@ -172,9 +172,11 @@ class ImeInsetsCalculatorTest {
         )
         val geometry = baseConfig.computeGeometry(containerWidthDp = 840f)
         val expectedUpperHeightDp = 42f * 1.10f * 3f + 5f * 2f + 6f + 5f
-        val expectedBottomHeightDp = 42f * 1.10f + 6f
+        val expectedBottomKeyHeightDp = (42f * 1.10f * 0.82f).coerceIn(30f, 44f)
+        val expectedBottomHeightDp = expectedBottomKeyHeightDp + 6f
         val expectedFixedHeightDp = expectedUpperHeightDp + expectedBottomHeightDp
         assertEquals(expectedUpperHeightDp, geometry.fixedSplitUpperRowsHeightDp, 0.001f)
+        assertEquals(expectedBottomKeyHeightDp, geometry.bottomRowKeyHeightDp, 0.001f)
         assertEquals(expectedBottomHeightDp, geometry.fixedSplitBottomRowHeightDp, 0.001f)
         assertEquals(expectedFixedHeightDp, geometry.fixedSplitHeightDp, 0.001f)
         assertEquals(42f, geometry.fixedTopDuplicateBarHeightDp, 0.001f)
@@ -226,6 +228,26 @@ class ImeInsetsCalculatorTest {
                 duplicateBottom = 520,
                 splitTop = 520,
                 splitBottom = 1080,
+            ),
+        )
+
+        // Bottom bar vertical bounds never spill upward into split gap and clamp to contentBottom
+        assertEquals(
+            960 to 1080,
+            ImeInsetsCalculator.alignBottomBarVerticalBoundsForSplit(
+                bottomBarTop = 940,     // transient upward overlap into split halves/gap
+                bottomBarBottom = 1100, // transient downward overflow
+                splitBottom = 960,
+                contentBottom = 1080,
+            ),
+        )
+        assertEquals(
+            960 to 1072,
+            ImeInsetsCalculator.alignBottomBarVerticalBoundsForSplit(
+                bottomBarTop = 960,
+                bottomBarBottom = 1072,
+                splitBottom = 960,
+                contentBottom = 1080,
             ),
         )
     }

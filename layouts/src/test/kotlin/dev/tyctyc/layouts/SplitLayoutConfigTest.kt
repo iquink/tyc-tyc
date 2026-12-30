@@ -103,4 +103,48 @@ class SplitLayoutConfigTest {
         assertEquals(SplitDuplicatePlacement.AUTO, SplitDuplicatePlacement.fromCode("auto"))
         assertNull(SplitDuplicatePlacement.fromCode("invalid"))
     }
+
+    @Test
+    fun `landscape bottom row multiplier and height cap keep bottom row compact even at max heightScale`() {
+        val defaultCfg = SplitLayoutConfig.DEFAULT
+        assertEquals(0.82f, defaultCfg.bottomRowHeightMultiplier, 0.0001f)
+        assertEquals(44f, defaultCfg.bottomRowMaxKeyHeightDp, 0.0001f)
+
+        // Default heightScale=1.10 -> upper = 46.2dp, bottom = 46.2 * 0.82 = 37.884dp (< 44dp cap)
+        val defaultGeom = defaultCfg.computeGeometry(840f)
+        assertEquals(42f * 1.10f * 0.82f, defaultGeom.bottomRowKeyHeightDp, 0.001f)
+        assertTrue(defaultGeom.bottomRowKeyHeightDp < defaultGeom.scaledKeyHeightDp)
+        assertEquals(
+            defaultGeom.bottomRowKeyHeightDp + SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP,
+            defaultGeom.fixedSplitBottomRowHeightDp,
+            0.001f,
+        )
+
+        // Max heightScale=1.35 -> upper = 56.7dp, raw bottom = 46.494dp -> capped strictly at 44dp
+        val tallGeom = SplitLayoutConfig(heightScale = 1.35f).computeGeometry(840f)
+        assertEquals(44f, tallGeom.bottomRowKeyHeightDp, 0.001f)
+        assertEquals(44f + SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP, tallGeom.fixedSplitBottomRowHeightDp, 0.001f)
+
+        // Low heightScale=0.85 with min multiplier=0.65 -> raw = 23.2dp -> floored at 30dp
+        val compactGeom = SplitLayoutConfig(
+            heightScale = 0.85f,
+            bottomRowHeightMultiplier = 0.65f,
+        ).computeGeometry(840f)
+        assertEquals(SplitLayoutConfig.MIN_BOTTOM_ROW_KEY_HEIGHT_DP, compactGeom.bottomRowKeyHeightDp, 0.001f)
+
+        // sanitized clamps out-of-range and non-finite bottom-row parameters
+        val clamped = SplitLayoutConfig.sanitized(
+            bottomRowHeightMultiplier = 2.0f,
+            bottomRowMaxKeyHeightDp = 999f,
+        )
+        assertEquals(SplitLayoutConfig.MAX_BOTTOM_ROW_HEIGHT_MULTIPLIER, clamped.bottomRowHeightMultiplier, 0.0001f)
+        assertEquals(SplitLayoutConfig.MAX_BOTTOM_ROW_KEY_HEIGHT_CAP_DP, clamped.bottomRowMaxKeyHeightDp, 0.0001f)
+
+        val nonFinite = SplitLayoutConfig.sanitized(
+            bottomRowHeightMultiplier = Float.NaN,
+            bottomRowMaxKeyHeightDp = Float.POSITIVE_INFINITY,
+        )
+        assertEquals(SplitLayoutConfig.DEFAULT_BOTTOM_ROW_HEIGHT_MULTIPLIER, nonFinite.bottomRowHeightMultiplier, 0.0001f)
+        assertEquals(SplitLayoutConfig.DEFAULT_BOTTOM_ROW_MAX_KEY_HEIGHT_DP, nonFinite.bottomRowMaxKeyHeightDp, 0.0001f)
+    }
 }

@@ -166,6 +166,27 @@ object ImeInsetsCalculator {
         return clampedTop to clampedBottom
     }
 
+    /**
+     * Synchronizes the unified bottom row's vertical bounds with the split halves and container
+     * bottom so a capped/resized landscape bottom row never spills upward into the click-through
+     * center gap and never extends past the container bottom.
+     */
+    fun alignBottomBarVerticalBoundsForSplit(
+        bottomBarTop: Int,
+        bottomBarBottom: Int,
+        splitBottom: Int,
+        contentBottom: Int,
+    ): Pair<Int, Int> {
+        if (bottomBarBottom <= bottomBarTop) return bottomBarTop to bottomBarBottom
+        val clampedTop = bottomBarTop.coerceAtLeast(splitBottom)
+        val clampedBottom = if (contentBottom > clampedTop) {
+            bottomBarBottom.coerceAtMost(contentBottom)
+        } else {
+            bottomBarBottom
+        }.coerceAtLeast(clampedTop)
+        return clampedTop to clampedBottom
+    }
+
     fun apply(
         bounds: KeyboardInsetsBounds,
         outInsets: InputMethodService.Insets,
@@ -201,12 +222,20 @@ object ImeInsetsCalculator {
                 val region = Region()
                 region.op(left!!, Region.Op.UNION)
                 region.op(right!!, Region.Op.UNION)
+                val splitTop = minOf(left.top, right.top)
+                val splitBottom = maxOf(left.bottom, right.bottom)
                 if (computed.includeBottomBarInSplitRegion && bottomBar != null && !bottomBar.isEmpty) {
-                    region.op(bottomBar, Region.Op.UNION)
+                    val (barTop, barBottom) = alignBottomBarVerticalBoundsForSplit(
+                        bottomBarTop = bottomBar.top,
+                        bottomBarBottom = bottomBar.bottom,
+                        splitBottom = splitBottom,
+                        contentBottom = bounds.contentBottomPx,
+                    )
+                    if (barBottom > barTop) {
+                        region.op(Rect(bottomBar.left, barTop, bottomBar.right, barBottom), Region.Op.UNION)
+                    }
                 }
                 if (computed.includeDuplicateInSplitRegion && dup != null && !dup.isEmpty) {
-                    val splitTop = minOf(left.top, right.top)
-                    val splitBottom = maxOf(left.bottom, right.bottom)
                     val (alignedTop, alignedBottom) = alignDuplicateVerticalBoundsForSplit(
                         duplicateTop = dup.top,
                         duplicateBottom = dup.bottom,

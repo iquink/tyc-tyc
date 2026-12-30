@@ -24,6 +24,7 @@ data class SplitGeometry(
     val centerGapFraction: Float,
     val centerGapWidthDp: Float,
     val scaledKeyHeightDp: Float,
+    val bottomRowKeyHeightDp: Float = scaledKeyHeightDp,
     val resolvedPlacement: ResolvedDuplicatePlacement,
 ) {
     val totalFraction: Float
@@ -32,7 +33,7 @@ data class SplitGeometry(
     /**
      * Exact deterministic height of a 4-row split keyboard in dp.
      * Equals [fixedSplitUpperRowsHeightDp] + [fixedSplitBottomRowHeightDp].
-     * Depends strictly on [SplitLayoutConfig.heightScale] — never on font size or text length.
+     * Depends strictly on [SplitLayoutConfig] scales/caps — never on font size or text length.
      */
     val fixedSplitHeightDp: Float
         get() = fixedSplitUpperRowsHeightDp + fixedSplitBottomRowHeightDp
@@ -47,10 +48,11 @@ data class SplitGeometry(
             SplitLayoutConfig.SPLIT_ROW_SPACING_DP
 
     /**
-     * Height of the unified bottom row (containing the single long Space bar in split mode).
+     * Height of the unified bottom row (containing the single long Space bar in split mode),
+     * independently scaled and capped via [bottomRowKeyHeightDp].
      */
     val fixedSplitBottomRowHeightDp: Float
-        get() = scaledKeyHeightDp + SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP
+        get() = bottomRowKeyHeightDp + SplitLayoutConfig.SPLIT_HALF_VERTICAL_PADDING_DP
 
     /**
      * Fixed height for TOP_BAR duplicate placement so font size changes never shift keyboard height.
@@ -72,6 +74,10 @@ data class SplitLayoutConfig(
     val duplicatePlacement: SplitDuplicatePlacement = DEFAULT_PLACEMENT,
     /** Minimum center gap width in dp required by AUTO mode to place the duplicate in the center slot. */
     val minCenterSlotWidthDp: Float = DEFAULT_MIN_CENTER_SLOT_WIDTH_DP,
+    /** Separate multiplier for the landscape bottom row height relative to scaled upper key height. */
+    val bottomRowHeightMultiplier: Float = DEFAULT_BOTTOM_ROW_HEIGHT_MULTIPLIER,
+    /** Maximum key height cap in dp for the landscape bottom row so tall split scales stay compact. */
+    val bottomRowMaxKeyHeightDp: Float = DEFAULT_BOTTOM_ROW_MAX_KEY_HEIGHT_DP,
 ) {
     init {
         require(halfWidthScale.isFinite() && halfWidthScale in MIN_HALF_WIDTH_SCALE..MAX_HALF_WIDTH_SCALE) {
@@ -83,6 +89,18 @@ data class SplitLayoutConfig(
         require(minCenterSlotWidthDp.isFinite() && minCenterSlotWidthDp > 0f) {
             "minCenterSlotWidthDp must be finite and > 0"
         }
+        require(
+            bottomRowHeightMultiplier.isFinite() &&
+                bottomRowHeightMultiplier in MIN_BOTTOM_ROW_HEIGHT_MULTIPLIER..MAX_BOTTOM_ROW_HEIGHT_MULTIPLIER,
+        ) {
+            "bottomRowHeightMultiplier must be in $MIN_BOTTOM_ROW_HEIGHT_MULTIPLIER..$MAX_BOTTOM_ROW_HEIGHT_MULTIPLIER, got $bottomRowHeightMultiplier"
+        }
+        require(
+            bottomRowMaxKeyHeightDp.isFinite() &&
+                bottomRowMaxKeyHeightDp in MIN_BOTTOM_ROW_KEY_HEIGHT_DP..MAX_BOTTOM_ROW_KEY_HEIGHT_CAP_DP,
+        ) {
+            "bottomRowMaxKeyHeightDp must be in $MIN_BOTTOM_ROW_KEY_HEIGHT_DP..$MAX_BOTTOM_ROW_KEY_HEIGHT_CAP_DP, got $bottomRowMaxKeyHeightDp"
+        }
     }
 
     fun halfFraction(): Float = MAX_HALF_FRACTION * halfWidthScale
@@ -91,6 +109,10 @@ data class SplitLayoutConfig(
 
     fun scaledKeyHeightDp(baseLandscapeKeyHeightDp: Float = BASE_LANDSCAPE_KEY_HEIGHT_DP): Float =
         baseLandscapeKeyHeightDp * heightScale
+
+    fun bottomRowKeyHeightDp(baseLandscapeKeyHeightDp: Float = BASE_LANDSCAPE_KEY_HEIGHT_DP): Float =
+        (scaledKeyHeightDp(baseLandscapeKeyHeightDp) * bottomRowHeightMultiplier)
+            .coerceIn(MIN_BOTTOM_ROW_KEY_HEIGHT_DP, bottomRowMaxKeyHeightDp)
 
     fun computeGeometry(
         containerWidthDp: Float,
@@ -109,11 +131,14 @@ data class SplitLayoutConfig(
                 ResolvedDuplicatePlacement.TOP_BAR
             }
         }
+        val upperKeyHeight = scaledKeyHeightDp(baseLandscapeKeyHeightDp)
+        val bottomKeyHeight = bottomRowKeyHeightDp(baseLandscapeKeyHeightDp)
         return SplitGeometry(
             halfFraction = half,
             centerGapFraction = gap,
             centerGapWidthDp = gapWidthDp,
-            scaledKeyHeightDp = scaledKeyHeightDp(baseLandscapeKeyHeightDp),
+            scaledKeyHeightDp = upperKeyHeight,
+            bottomRowKeyHeightDp = bottomKeyHeight,
             resolvedPlacement = placement,
         )
     }
@@ -126,6 +151,14 @@ data class SplitLayoutConfig(
         const val MIN_HEIGHT_SCALE: Float = 0.85f
         const val MAX_HEIGHT_SCALE: Float = 1.35f
         const val DEFAULT_HEIGHT_SCALE: Float = 1.10f
+
+        const val MIN_BOTTOM_ROW_HEIGHT_MULTIPLIER: Float = 0.65f
+        const val MAX_BOTTOM_ROW_HEIGHT_MULTIPLIER: Float = 1.00f
+        const val DEFAULT_BOTTOM_ROW_HEIGHT_MULTIPLIER: Float = 0.82f
+
+        const val MIN_BOTTOM_ROW_KEY_HEIGHT_DP: Float = 30f
+        const val MAX_BOTTOM_ROW_KEY_HEIGHT_CAP_DP: Float = 56f
+        const val DEFAULT_BOTTOM_ROW_MAX_KEY_HEIGHT_DP: Float = 44f
 
         const val MAX_HALF_FRACTION: Float = 0.44f
         const val MIN_CENTER_GAP_FRACTION: Float = 0.12f
@@ -149,11 +182,21 @@ data class SplitLayoutConfig(
             if (value.isFinite()) value.coerceIn(MIN_HEIGHT_SCALE, MAX_HEIGHT_SCALE)
             else DEFAULT_HEIGHT_SCALE
 
+        fun clampBottomRowHeightMultiplier(value: Float): Float =
+            if (value.isFinite()) value.coerceIn(MIN_BOTTOM_ROW_HEIGHT_MULTIPLIER, MAX_BOTTOM_ROW_HEIGHT_MULTIPLIER)
+            else DEFAULT_BOTTOM_ROW_HEIGHT_MULTIPLIER
+
+        fun clampBottomRowMaxKeyHeightDp(value: Float): Float =
+            if (value.isFinite()) value.coerceIn(MIN_BOTTOM_ROW_KEY_HEIGHT_DP, MAX_BOTTOM_ROW_KEY_HEIGHT_CAP_DP)
+            else DEFAULT_BOTTOM_ROW_MAX_KEY_HEIGHT_DP
+
         fun sanitized(
             halfWidthScale: Float = DEFAULT_HALF_WIDTH_SCALE,
             heightScale: Float = DEFAULT_HEIGHT_SCALE,
             duplicatePlacement: SplitDuplicatePlacement = DEFAULT_PLACEMENT,
             minCenterSlotWidthDp: Float = DEFAULT_MIN_CENTER_SLOT_WIDTH_DP,
+            bottomRowHeightMultiplier: Float = DEFAULT_BOTTOM_ROW_HEIGHT_MULTIPLIER,
+            bottomRowMaxKeyHeightDp: Float = DEFAULT_BOTTOM_ROW_MAX_KEY_HEIGHT_DP,
         ): SplitLayoutConfig {
             val safeMinWidth = if (minCenterSlotWidthDp.isFinite() && minCenterSlotWidthDp > 0f) {
                 minCenterSlotWidthDp
@@ -165,6 +208,8 @@ data class SplitLayoutConfig(
                 heightScale = clampHeightScale(heightScale),
                 duplicatePlacement = duplicatePlacement,
                 minCenterSlotWidthDp = safeMinWidth,
+                bottomRowHeightMultiplier = clampBottomRowHeightMultiplier(bottomRowHeightMultiplier),
+                bottomRowMaxKeyHeightDp = clampBottomRowMaxKeyHeightDp(bottomRowMaxKeyHeightDp),
             )
         }
     }
