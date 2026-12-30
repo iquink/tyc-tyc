@@ -499,4 +499,75 @@ class FieldDuplicateSyncTest {
         )
         assertEquals(SelectionRange(0, 8), sSurrogate)
     }
+
+    @Test
+    fun `normalizeLineBreaks collapses CRLF and Unicode separators while preserving exact caret index`() {
+        // Raw: "ab\r\ncd\u2028ef\u2029gh"
+        // Indices: a=0, b=1, \r=2, \n=3, c=4, d=5, \u2028=6, e=7, f=8, \u2029=9, g=10, h=11
+        val raw = "ab\r\ncd\u2028ef\u2029gh"
+        val normalized = FieldDuplicateSync.normalizeLineBreaks(
+            rawText = raw,
+            selectionStart = 4, // 'c' right after \r\n
+            selectionEnd = 10,  // 'g' right after \u2029
+            composingStart = 7, // 'e'
+            composingEnd = 9,   // after 'f'
+        )
+        // Normalized: "ab↵cd↵ef↵gh"
+        // Indices: a=0, b=1, ↵=2, c=3, d=4, ↵=5, e=6, f=7, ↵=8, g=9, h=10
+        assertEquals("ab↵cd↵ef↵gh", normalized.text)
+        assertEquals(3, normalized.selectionStart)
+        assertEquals(9, normalized.selectionEnd)
+        assertEquals(6, normalized.composingStart)
+        assertEquals(8, normalized.composingEnd)
+
+        // Multiline conversion is strictly 1-to-1 (zero caret index drift)
+        val multiline = FieldDuplicateSync.toMultilineDisplayText(normalized.text)
+        assertEquals("ab\ncd\nef\ngh", multiline)
+        assertEquals(normalized.text.length, multiline.length)
+        assertEquals('c', multiline[normalized.selectionStart])
+        assertEquals('g', multiline[normalized.selectionEnd])
+
+        // buildFromFullText with CRLF preserves exact caret right after CRLF
+        val state = FieldDuplicateSync.buildFromFullText(
+            fullText = "line1\r\nline2",
+            rawSelStart = 7, // start of 'line2'
+            rawSelEnd = 7,
+        )
+        assertEquals("line1↵line2", state.text)
+        assertEquals(6, state.caretIndex)
+        assertEquals('l', FieldDuplicateSync.toMultilineDisplayText(state.text)[state.caretIndex])
+    }
+
+    @Test
+    fun `stable window anchoring prevents horizontal text shift while scrubbing inside visible window`() {
+        val longText = "word ".repeat(300) // 1500 chars
+        val initial = FieldDuplicateSync.buildFromFullText(
+            fullText = longText,
+            rawSelStart = 700,
+            rawSelEnd = 700,
+            maxCodeUnits = 320,
+        )
+        assertTrue(initial.windowOrigin > 0)
+
+        // Scrub right by +1, +5, -3 inside the window -> windowOrigin and text stay 100% anchored!
+        val stepRight = FieldDuplicateSync.buildFromFullText(
+            fullText = longText,
+            rawSelStart = 705,
+            rawSelEnd = 705,
+            maxCodeUnits = 320,
+            previousWindowOrigin = initial.windowOrigin,
+        )
+        assertEquals(initial.windowOrigin, stepRight.windowOrigin)
+        assertEquals(initial.text, stepRight.text)
+        assertEquals(initial.caretIndex + 5, stepRight.caretIndex)
+
+        // In-place locked window update during IME scrubbing moves only caret without changing text
+        val locked = FieldDuplicateSync.updateCaretInLockedWindow(
+            current = initial,
+            newSelStart = 710,
+            newSelEnd = 710,
+        )
+        assertEquals(initial.text, locked?.text)
+        assertEquals(initial.caretIndex + 10, locked?.caretIndex)
+    }
 }

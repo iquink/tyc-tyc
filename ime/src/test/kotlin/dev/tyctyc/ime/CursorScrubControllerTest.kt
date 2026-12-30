@@ -140,4 +140,24 @@ class CursorScrubControllerTest {
         assertTrue(guard.shouldIgnoreEcho(newSelStart = 18, newSelEnd = 18, nowMs = 2200L))
         assertFalse(guard.shouldIgnoreEcho(newSelStart = 18, newSelEnd = 18, nowMs = 2350L))
     }
+
+    @Test
+    fun `ScrubEchoGuard suppresses late delayed rollback echoes while actively scrubbing on long text`() {
+        val guard = ScrubEchoGuard(echoTimeoutMs = 300L)
+        guard.setScrubbing(true)
+        guard.onBatchEnqueued()
+        guard.onTargetDispatched(targetOffset = 500, nowMs = 1000L)
+        guard.onBatchCompleted()
+
+        // Even if a slow editor sends a delayed rollback echo (480) after 400ms while finger is STILL scrubbing,
+        // it MUST be ignored so the caret and vertical scroll do not jump backwards.
+        assertTrue(guard.shouldIgnoreEcho(newSelStart = 480, newSelEnd = 480, nowMs = 1400L))
+
+        // Exact target match (500, 500) is accepted cleanly
+        assertFalse(guard.shouldIgnoreEcho(newSelStart = 500, newSelEnd = 500, nowMs = 1420L))
+
+        // Once finger lifts and timeout expires, normal onUpdateSelection sync resumes
+        guard.setScrubbing(false)
+        assertFalse(guard.shouldIgnoreEcho(newSelStart = 505, newSelEnd = 505, nowMs = 1800L))
+    }
 }

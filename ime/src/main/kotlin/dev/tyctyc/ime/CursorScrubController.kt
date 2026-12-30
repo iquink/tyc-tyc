@@ -172,6 +172,9 @@ class ScrubEchoGuard(
     private var expectedSelEnd: Int? = null
     private var lastDispatchTimeMs: Long = 0L
 
+    val isScrubbing: Boolean
+        get() = scrubbing
+
     fun setScrubbing(active: Boolean) {
         scrubbing = active
     }
@@ -228,6 +231,10 @@ class ScrubEchoGuard(
                 expectedSelEnd = null
                 return false
             }
+            // While actively scrubbing, suppress any non-matching delayed rollback echo regardless of latency.
+            if (scrubbing) {
+                return true
+            }
             val elapsed = nowMs - lastDispatchTimeMs
             if (elapsed in 0 until echoTimeoutMs) {
                 return true
@@ -237,10 +244,8 @@ class ScrubEchoGuard(
         }
 
         if (scrubbing) {
-            val elapsed = nowMs - lastDispatchTimeMs
-            if (elapsed in 0 until echoTimeoutMs) {
-                return true
-            }
+            // Suppress asynchronous echoes while finger is actively dragging on long text.
+            return true
         }
         return false
     }

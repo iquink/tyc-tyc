@@ -31,6 +31,18 @@ data class SelectionRange(
 }
 
 /**
+ * Result of normalizing line breaks (`\r\n`, `\r`, `\n`, Unicode separators) with exact
+ * remapped selection/composing indices so caret alignment never drifts.
+ */
+data class NormalizedTextSnapshot(
+    val text: String,
+    val selectionStart: Int,
+    val selectionEnd: Int,
+    val composingStart: Int,
+    val composingEnd: Int,
+)
+
+/**
  * Snapshot of the landscape field duplicate preview bar: visible text window,
  * directed cursor/selection offsets inside [text], and active composing status.
  *
@@ -43,6 +55,8 @@ data class FieldDuplicateState(
     val hasComposing: Boolean = false,
     val composingStart: Int = -1,
     val composingEnd: Int = -1,
+    /** Start offset of [text] within the source document when windowed; -1 if unknown. */
+    val windowOrigin: Int = -1,
 ) {
     val normalizedSelectionStart: Int
         get() = FieldDuplicateSync.alignToUtf16Boundary(
@@ -264,6 +278,8 @@ object FieldDuplicateSync {
 
     /**
      * Convenience helper for in-memory text fields (e.g. `:app` sandbox simulation).
+     * Passing [previousWindowOrigin] keeps the sliding window anchored horizontally while the
+     * caret moves inside the visible slice so words stay stationary during scrubbing.
      */
     fun buildForModeFromText(
         fullText: String,
@@ -275,6 +291,7 @@ object FieldDuplicateSync {
         composingEnd: Int = -1,
         isSensitive: Boolean = false,
         visibleCharsLimit: Int = windowLimitChars,
+        previousWindowOrigin: Int = -1,
     ): FieldDuplicateState {
         if (isSensitive) return FieldDuplicateState.EMPTY
         val effectiveLimit = when (mode) {
@@ -289,6 +306,124 @@ object FieldDuplicateSync {
             composingEnd = composingEnd,
             maxCodeUnits = effectiveLimit,
             isSensitive = false,
+            previousWindowOrigin = previousWindowOrigin,
+        )
+    }
+
+    /**
+     * Normalizes `\r\n`, `\r`, `\n`, and Unicode line/paragraph separators (`\u0085`, `\u000B`,
+     * `\u000C`, `\u2028`, `\u2029`) into a single [lineBreakChar] while remapping
+     * selection and composing indices with zero drift.
+     */
+    fun normalizeLineBreaks(
+        rawText: String,
+        selectionStart: Int = -1,
+        selectionEnd: Int = -1,
+        composingStart: Int = -1,
+        composingEnd: Int = -1,
+        lineBreakChar: Char = '↵',
+    ): NormalizedTextSnapshot {
+        if (rawText.isEmpty()) {
+            return NormalizedTextSnapshot(
+                text = "",
+                selectionStart = if (selectionStart >= 0) 0 else selectionStart,
+                selectionEnd = if (selectionEnd >= 0) 0 else selectionEnd,
+                composingStart = composingStart,
+                composingEnd = composingEnd,
+            )
+        }
+
+        var needsNormalization = false
+        for (i in rawText.indices) {
+            val ch = rawText[i]
+            if (isLineBreakChar(ch) && ch != lineBreakChar) {
+                needsNormalization = true
+                break
+            }
+        }
+        if (!needsNormalization) {
+            return NormalizedTextSnapshot(
+                text = rawText,
+                selectionStart = selectionStart,
+                selectionEnd = selectionEnd,
+                composingStart = composingStart,
+                composingEnd = composingEnd,
+            )
+        }
+
+        val sb = StringBuilder(rawText.length)
+        // indexMap[rawIdx] = corresponding index in normalized string (size = rawText.length + 1)
+        val indexMap = IntArray(rawText.length + 1)
+        var i = 0
+        while (i < rawText.length) {
+            val ch = rawText[i]
+            val outPos = sb.length
+            indexMap[i] = outPos
+            if (ch == '\r' && i + 1 < rawText.length && rawText[i + 1] == '\n') {
+                sb.append(lineBreakChar)
+                // An offset between \r and \n maps cleanly right after the normalized break.
+                indexMap[i + 1] = sb.length
+                i += 2
+            } else if (isLineBreakChar(ch)) {
+                sb.append(lineBreakChar)
+                i += 1
+            } else {
+                sb.append(ch)
+                i += 1
+            }
+        }
+        indexMap[rawText.length] = sb.length
+
+        fun remap(idx: Int): Int = when {
+            idx < 0 -> idx
+            idx >= rawText.length -> sb.length
+            else -> indexMap[idx]
+        }
+
+        return NormalizedTextSnapshot(
+            text = sb.toString(),
+            selectionStart = remap(selectionStart),
+            selectionEnd = remap(selectionEnd),
+            composingStart = remap(composingStart),
+            composingEnd = remap(composingEnd),
+        )
+    }
+
+    /**
+     * Converts normalized single-char line-break markers (`↵`) into real `\n` for multi-line
+     * TextArea display (1-to-1 UTF-16 length -> zero index shift for caret/selection/composing).
+     */
+    fun toMultilineDisplayText(normalizedText: String): String {
+        if (!normalizedText.contains('↵')) return normalizedText
+        return normalizedText.replace('↵', '\n')
+    }
+
+    /**
+     * Attempts to shift only the caret/selection inside an existing [FieldDuplicateState]
+     * without re-slicing [FieldDuplicateState.text], preventing any horizontal re-wrap/shift
+     * while scrubbing inside the visible window. Returns `null` if the new position falls
+     * near/outside the current window boundary and requires a fresh snapshot.
+     */
+    fun updateCaretInLockedWindow(
+        current: FieldDuplicateState,
+        newSelStart: Int,
+        newSelEnd: Int,
+        edgeMarginChars: Int = 24,
+    ): FieldDuplicateState? {
+        if (current.text.isEmpty() || current.windowOrigin < 0) return null
+        val localStart = newSelStart - current.windowOrigin
+        val localEnd = newSelEnd - current.windowOrigin
+        if (localStart !in 0..current.text.length || localEnd !in 0..current.text.length) {
+            return null
+        }
+        val safeMargin = edgeMarginChars.coerceAtMost(current.text.length / 4)
+        val nearLeftEdge = current.windowOrigin > 0 && localEnd < safeMargin
+        val nearRightEdge = localEnd > current.text.length - safeMargin && current.text.length >= MIN_VISIBLE_CHARS_LIMIT
+        if (nearLeftEdge || nearRightEdge) return null
+
+        return current.copy(
+            selectionStart = alignToUtf16Boundary(current.text, localStart, preferForward = false),
+            selectionEnd = alignToUtf16Boundary(current.text, localEnd, preferForward = localEnd >= localStart),
         )
     }
 
@@ -478,11 +613,13 @@ object FieldDuplicateSync {
     ): FieldDuplicateState {
         if (isSensitive) return FieldDuplicateState.EMPTY
 
-        val safeBefore = sanitizeSingleLine(stripLeadingLowSurrogate(before?.toString().orEmpty()))
-        val safeSelected = sanitizeSingleLine(
-            stripTrailingHighSurrogate(stripLeadingLowSurrogate(selected?.toString().orEmpty())),
-        )
-        val safeAfter = sanitizeSingleLine(stripTrailingHighSurrogate(after?.toString().orEmpty()))
+        val rawBeforeStr = stripLeadingLowSurrogate(before?.toString().orEmpty())
+        val rawSelectedStr = stripTrailingHighSurrogate(stripLeadingLowSurrogate(selected?.toString().orEmpty()))
+        val rawAfterStr = stripTrailingHighSurrogate(after?.toString().orEmpty())
+
+        val safeBefore = normalizeLineBreaks(rawBeforeStr).text
+        val safeSelected = normalizeLineBreaks(rawSelectedStr).text
+        val safeAfter = normalizeLineBreaks(rawAfterStr).text
 
         val combined = safeBefore + safeSelected + safeAfter
         val selLow = safeBefore.length
@@ -496,6 +633,8 @@ object FieldDuplicateSync {
         } else {
             rawSelStart
         }
+
+        val computedOrigin = if (rawMinSel >= 0) (rawMinSel - safeBefore.length).coerceAtLeast(0) else -1
 
         val hasComposing = composingStart >= 0 && composingEnd > composingStart
         val (mappedCompStart, mappedCompEnd) = if (hasComposing && rawMinSel >= 0) {
@@ -514,12 +653,15 @@ object FieldDuplicateSync {
             hasComposing = hasComposing,
             composingStart = mappedCompStart,
             composingEnd = mappedCompEnd,
+            windowOrigin = computedOrigin,
         )
     }
 
     /**
      * Fallback builder when only full/extracted text and raw selection indices are available.
      * Windows around [rawSelEnd] (active edge) while preserving valid UTF-16 surrogate boundaries.
+     * When [previousWindowOrigin] is provided and the caret stays comfortably inside the previous
+     * window, keeps `windowStart` anchored so wrapped lines never shift horizontally while scrubbing.
      */
     fun buildFromFullText(
         fullText: String,
@@ -529,17 +671,29 @@ object FieldDuplicateSync {
         composingEnd: Int = -1,
         maxCodeUnits: Int = DEFAULT_MAX_CODE_UNITS,
         isSensitive: Boolean = false,
+        previousWindowOrigin: Int = -1,
     ): FieldDuplicateState {
         if (isSensitive) return FieldDuplicateState.EMPTY
 
-        val sanitized = sanitizeSingleLine(fullText)
-        val clampedStart = if (rawSelStart >= 0) {
-            alignToUtf16Boundary(sanitized, rawSelStart, preferForward = false)
+        val normalized = normalizeLineBreaks(
+            rawText = fullText,
+            selectionStart = rawSelStart,
+            selectionEnd = rawSelEnd,
+            composingStart = composingStart,
+            composingEnd = composingEnd,
+        )
+        val sanitized = normalized.text
+        val clampedStart = if (normalized.selectionStart >= 0) {
+            alignToUtf16Boundary(sanitized, normalized.selectionStart, preferForward = false)
         } else {
             sanitized.length
         }
-        val clampedEnd = if (rawSelEnd >= 0) {
-            alignToUtf16Boundary(sanitized, rawSelEnd, preferForward = rawSelEnd >= clampedStart)
+        val clampedEnd = if (normalized.selectionEnd >= 0) {
+            alignToUtf16Boundary(
+                sanitized,
+                normalized.selectionEnd,
+                preferForward = normalized.selectionEnd >= clampedStart,
+            )
         } else {
             clampedStart
         }
@@ -547,8 +701,22 @@ object FieldDuplicateSync {
         var windowStart = 0
         var windowEnd = sanitized.length
         if (sanitized.length > maxCodeUnits && maxCodeUnits > 0) {
-            val preferredBefore = (maxCodeUnits * 2) / 3
-            windowStart = (clampedEnd - preferredBefore).coerceIn(0, sanitized.length - maxCodeUnits)
+            val maxValidStart = (sanitized.length - maxCodeUnits).coerceAtLeast(0)
+            val edgeMargin = (maxCodeUnits / 10).coerceIn(8, 32)
+            val canKeepPreviousWindow = previousWindowOrigin >= 0 && run {
+                val prevStart = previousWindowOrigin.coerceIn(0, maxValidStart)
+                val prevEnd = (prevStart + maxCodeUnits).coerceAtMost(sanitized.length)
+                val leftLimit = if (prevStart == 0) 0 else prevStart + edgeMargin
+                val rightLimit = if (prevEnd == sanitized.length) sanitized.length else prevEnd - edgeMargin
+                clampedEnd in leftLimit..rightLimit
+            }
+
+            windowStart = if (canKeepPreviousWindow) {
+                previousWindowOrigin.coerceIn(0, maxValidStart)
+            } else {
+                val preferredBefore = (maxCodeUnits * 2) / 3
+                (clampedEnd - preferredBefore).coerceIn(0, maxValidStart)
+            }
             windowEnd = (windowStart + maxCodeUnits).coerceAtMost(sanitized.length)
             if (windowStart < windowEnd && Character.isLowSurrogate(sanitized[windowStart])) {
                 windowStart += 1
@@ -566,10 +734,10 @@ object FieldDuplicateSync {
             preferForward = clampedEnd >= clampedStart,
         )
 
-        val hasComposing = composingStart >= 0 && composingEnd > composingStart
+        val hasComposing = normalized.composingStart >= 0 && normalized.composingEnd > normalized.composingStart
         val (mappedCompStart, mappedCompEnd) = if (hasComposing) {
-            val s = alignToUtf16Boundary(slice, composingStart - windowStart, preferForward = false)
-            val e = alignToUtf16Boundary(slice, composingEnd - windowStart, preferForward = true)
+            val s = alignToUtf16Boundary(slice, normalized.composingStart - windowStart, preferForward = false)
+            val e = alignToUtf16Boundary(slice, normalized.composingEnd - windowStart, preferForward = true)
             if (e > s) s to e else -1 to -1
         } else {
             -1 to -1
@@ -582,6 +750,7 @@ object FieldDuplicateSync {
             hasComposing = hasComposing,
             composingStart = mappedCompStart,
             composingEnd = mappedCompEnd,
+            windowOrigin = windowStart,
         )
     }
 
@@ -595,19 +764,8 @@ object FieldDuplicateSync {
             text
         }
 
-    /**
-     * Replaces newlines with a single visible symbol (1-to-1 UTF-16 length) so single-line
-     * duplicate preview indices match target InputConnection indices exactly.
-     */
-    private fun sanitizeSingleLine(text: String): String {
-        if (!text.contains('\n') && !text.contains('\r')) return text
-        val sb = StringBuilder(text.length)
-        for (ch in text) {
-            when (ch) {
-                '\n', '\r' -> sb.append('↵')
-                else -> sb.append(ch)
-            }
-        }
-        return sb.toString()
+    private fun isLineBreakChar(ch: Char): Boolean = when (ch) {
+        '\n', '\r', '\u000B', '\u000C', '\u0085', '\u2028', '\u2029' -> true
+        else -> false
     }
 }

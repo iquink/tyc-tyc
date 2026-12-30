@@ -730,6 +730,14 @@ class TycInputMethodService :
                         trackedSelStart = range.start
                         trackedSelEnd = range.end
                         scrubEchoGuard.onSelectionDispatched(range.start, range.end, SystemClock.uptimeMillis())
+                        val locked = FieldDuplicateSync.updateCaretInLockedWindow(
+                            current = fieldDuplicateState,
+                            newSelStart = range.start,
+                            newSelEnd = range.end,
+                        )
+                        if (locked != null) {
+                            fieldDuplicateState = locked
+                        }
                         true
                     } else {
                         false
@@ -751,7 +759,9 @@ class TycInputMethodService :
                 scrubEchoGuard.onBatchCompleted()
             }
         }
-        refreshFieldPreviewBestEffort()
+        if (!scrubEchoGuard.isScrubbing || fieldDuplicateState.text.isEmpty()) {
+            refreshFieldPreviewBestEffort()
+        }
     }
 
     private fun handleScrubStateChanged(active: Boolean) {
@@ -817,6 +827,16 @@ class TycInputMethodService :
                         trackedSelStart = target
                         trackedSelEnd = target
                         scrubEchoGuard.onTargetDispatched(target, SystemClock.uptimeMillis())
+                        val locked = FieldDuplicateSync.updateCaretInLockedWindow(
+                            current = fieldDuplicateState,
+                            newSelStart = target,
+                            newSelEnd = target,
+                        )
+                        if (locked != null) {
+                            fieldDuplicateState = locked
+                        } else {
+                            refreshFieldPreviewBestEffort()
+                        }
                         true
                     } else {
                         false
@@ -831,12 +851,12 @@ class TycInputMethodService :
                         sendDownUpKeyEvents(dpadCode)
                     }
                     scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis())
+                    refreshFieldPreviewBestEffort()
                 }
             } finally {
                 scrubEchoGuard.onBatchCompleted()
             }
         }
-        refreshFieldPreviewBestEffort()
     }
 
     private fun refreshFieldPreviewBestEffort() {
@@ -847,10 +867,6 @@ class TycInputMethodService :
             return
         }
 
-        val selStartSnapshot = trackedSelStart
-        val selEndSnapshot = trackedSelEnd
-        val compStartSnapshot = trackedCandidatesStart
-        val compEndSnapshot = trackedCandidatesEnd
         val modeSnapshot = settings.duplicateTextMode
         val limitSnapshot = settings.duplicateWindowLimitChars
         val visibleLimitSnapshot = settings.duplicateVisibleCharsLimit
@@ -860,6 +876,12 @@ class TycInputMethodService :
                 fieldDuplicateState = FieldDuplicateState.EMPTY
                 return@enqueue
             }
+
+            // Snapshot selection/composing inside FIFO queue so preview never lags behind setSelection.
+            val selStartSnapshot = trackedSelStart
+            val selEndSnapshot = trackedSelEnd
+            val compStartSnapshot = trackedCandidatesStart
+            val compEndSnapshot = trackedCandidatesEnd
 
             val nextState = FieldDuplicateSync.loadSnapshot(
                 mode = modeSnapshot,

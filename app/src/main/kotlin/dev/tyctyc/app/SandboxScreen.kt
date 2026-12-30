@@ -432,7 +432,9 @@ fun SandboxScreen(
                     }
                 }
 
+                val lastSimWindowOrigin = remember { IntArray(1) { -1 } }
                 val simDuplicateState = if (sensitiveNow) {
+                    lastSimWindowOrigin[0] = -1
                     FieldDuplicateState.EMPTY
                 } else {
                     val comp = normalField.composition
@@ -446,7 +448,10 @@ fun SandboxScreen(
                         composingEnd = comp?.end ?: -1,
                         isSensitive = false,
                         visibleCharsLimit = settings.duplicateVisibleCharsLimit,
-                    )
+                        previousWindowOrigin = lastSimWindowOrigin[0],
+                    ).also { state ->
+                        lastSimWindowOrigin[0] = state.windowOrigin
+                    }
                 }
 
                 Text(

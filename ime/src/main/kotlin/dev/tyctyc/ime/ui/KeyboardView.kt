@@ -516,8 +516,12 @@ private fun CenterFieldDuplicateSlot(
         }
     }
 
+    val multilineDisplayText = remember(state.text) {
+        FieldDuplicateSync.toMultilineDisplayText(state.text)
+    }
+
     val annotatedPreview = remember(
-        state.text,
+        multilineDisplayText,
         state.selectionStart,
         state.selectionEnd,
         state.hasComposing,
@@ -525,7 +529,7 @@ private fun CenterFieldDuplicateSlot(
         state.composingEnd,
     ) {
         buildAnnotatedString {
-            append(state.text)
+            append(multilineDisplayText)
             if (state.hasSelectionRange) {
                 addStyle(
                     style = SpanStyle(background = DuplicateSelectionBg),
