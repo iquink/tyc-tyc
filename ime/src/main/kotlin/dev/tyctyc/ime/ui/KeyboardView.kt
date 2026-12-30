@@ -115,6 +115,7 @@ fun KeyboardView(
     fieldPreviewText: String,
     fieldDuplicateState: FieldDuplicateState? = null,
     selectionModeActive: Boolean = false,
+    directDuplicateEditEnabled: Boolean = false,
     splitLayoutConfig: SplitLayoutConfig = SplitLayoutConfig.DEFAULT,
     duplicateFontSizeSp: Float = FieldDuplicateSync.DEFAULT_FONT_SIZE_SP,
     duplicateTextMode: DuplicateTextMode = DuplicateTextMode.WINDOWED,
@@ -130,6 +131,7 @@ fun KeyboardView(
         else if (steps < 0) repeat(-steps) { onMoveCursorLeft() }
     },
     onScrubStateChanged: (Boolean) -> Unit = {},
+    onTapDuplicateOffset: (Int) -> Unit = {},
     onToggleSelectionMode: () -> Unit = {},
     onCopySelection: () -> Unit = {},
     onCutSelection: () -> Unit = {},
@@ -141,19 +143,21 @@ fun KeyboardView(
     val showSplit = isLandscape && splitEnabled
     // Hard security rule (AGENTS.md): never render duplicate/preview bar or center window on passwords or FLAG_SECURE.
     val showDuplicateBar = showSplit && fieldDuplicateEnabled && !isSensitiveInput
-    val resolvedDuplicateState = if (isSensitiveInput) {
+    val baseDuplicateState = if (isSensitiveInput) {
         FieldDuplicateState.EMPTY
     } else {
-        val baseState = fieldDuplicateState ?: FieldDuplicateState(
+        fieldDuplicateState ?: FieldDuplicateState(
             text = fieldPreviewText,
             selectionStart = fieldPreviewText.length,
             selectionEnd = fieldPreviewText.length,
         )
-        if (duplicateTextMode == DuplicateTextMode.WINDOWED) {
-            FieldDuplicateSync.trimStateToVisibleLimit(baseState, duplicateVisibleCharsLimit)
-        } else {
-            baseState
-        }
+    }
+    val resolvedDuplicateState = if (isSensitiveInput) {
+        FieldDuplicateState.EMPTY
+    } else if (duplicateTextMode == DuplicateTextMode.WINDOWED) {
+        FieldDuplicateSync.trimStateToVisibleLimit(baseDuplicateState, duplicateVisibleCharsLimit)
+    } else {
+        baseDuplicateState
     }
     val effectiveBottomNavInsetPx = if (!showSplit && !isLandscape) {
         bottomNavInsetPx.coerceAtLeast(0)
@@ -317,12 +321,29 @@ fun KeyboardView(
                                 isSensitiveInput = isSensitiveInput,
                                 selectionModeActive = selectionModeActive || shifted,
                                 selectionToggleLit = selectionModeActive,
+                                directDuplicateEditEnabled = !isSensitiveInput && directDuplicateEditEnabled,
                                 fontSizeSp = duplicateFontSizeSp,
                                 touchFeel = touchFeel,
                                 onMoveCursorLeft = onMoveCursorLeft,
                                 onMoveCursorRight = onMoveCursorRight,
                                 onScrubCursorSteps = onScrubCursorSteps,
                                 onScrubStateChanged = onScrubStateChanged,
+                                onTapTextOffset = { tappedOffset ->
+                                    if (!isSensitiveInput && directDuplicateEditEnabled) {
+                                        val originDelta = if (
+                                            resolvedDuplicateState.windowOrigin >= 0 &&
+                                            baseDuplicateState.windowOrigin >= 0
+                                        ) {
+                                            (resolvedDuplicateState.windowOrigin - baseDuplicateState.windowOrigin)
+                                                .coerceAtLeast(0)
+                                        } else {
+                                            0
+                                        }
+                                        val mappedOffset = (tappedOffset + originDelta)
+                                            .coerceIn(0, baseDuplicateState.text.length)
+                                        onTapDuplicateOffset(mappedOffset)
+                                    }
+                                },
                                 onToggleSelectionMode = onToggleSelectionMode,
                                 onCopySelection = onCopySelection,
                                 onCutSelection = onCutSelection,
@@ -452,12 +473,14 @@ private fun CenterFieldDuplicateSlot(
     isSensitiveInput: Boolean,
     selectionModeActive: Boolean,
     selectionToggleLit: Boolean,
+    directDuplicateEditEnabled: Boolean,
     fontSizeSp: Float,
     touchFeel: TouchFeelConfig,
     onMoveCursorLeft: () -> Unit,
     onMoveCursorRight: () -> Unit,
     onScrubCursorSteps: (Int) -> Unit,
     onScrubStateChanged: (Boolean) -> Unit,
+    onTapTextOffset: (Int) -> Unit,
     onToggleSelectionMode: () -> Unit,
     onCopySelection: () -> Unit,
     onCutSelection: () -> Unit,
@@ -477,9 +500,13 @@ private fun CenterFieldDuplicateSlot(
     val context = LocalContext.current
     val density = LocalDensity.current
     val verticalScrollState = rememberScrollState()
+    val currentState by rememberUpdatedState(state)
     val currentTouchFeel by rememberUpdatedState(touchFeel)
     val currentOnScrubSteps by rememberUpdatedState(onScrubCursorSteps)
     val currentOnScrubStateChanged by rememberUpdatedState(onScrubStateChanged)
+    val currentDirectEditEnabled by rememberUpdatedState(directDuplicateEditEnabled)
+    val currentIsSensitive by rememberUpdatedState(isSensitiveInput)
+    val currentOnTapTextOffset by rememberUpdatedState(onTapTextOffset)
 
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var viewportHeightPx by remember { mutableStateOf(0) }
@@ -572,6 +599,18 @@ private fun CenterFieldDuplicateSlot(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
             )
+            if (directDuplicateEditEnabled) {
+                Text(
+                    text = "EDIT",
+                    color = Color(0xFF7CE38B),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF1E3A2A))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
             if (isScrubbing) {
                 Text(
                     text = "↔",
@@ -618,6 +657,8 @@ private fun CenterFieldDuplicateSlot(
                 .pointerInput(Unit) {
                     val stepPx = with(density) { DuplicateScrubStepDp.toPx() }
                     val activationSlopPx = viewConfiguration.touchSlop.coerceAtMost(stepPx)
+                    val textPaddingHPx = with(density) { 6.dp.toPx() }
+                    val textPaddingVPx = with(density) { 4.dp.toPx() }
                     val accumulator = CursorScrubAccumulator(stepPx = stepPx)
 
                     awaitEachGesture {
@@ -625,9 +666,12 @@ private fun CenterFieldDuplicateSlot(
                         val tf = currentTouchFeel
                         val verticalCancelPx = with(density) { tf.cancelSlopDp.dp.toPx() }
                         var prevX = down.position.x
+                        var lastPosition = down.position
                         var totalDx = 0f
                         var totalDy = 0f
                         var active = false
+                        var movedBeyondTapSlop = false
+                        var releasedCleanly = false
                         var pendingSteps = 0
                         var lastFlushMs = 0L
                         accumulator.reset()
@@ -648,12 +692,19 @@ private fun CenterFieldDuplicateSlot(
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Main)
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) break
+                                lastPosition = change.position
+                                totalDx = change.position.x - down.position.x
+                                totalDy = change.position.y - down.position.y
+                                if (abs(totalDx) >= activationSlopPx || abs(totalDy) >= activationSlopPx) {
+                                    movedBeyondTapSlop = true
+                                }
+                                if (!change.pressed) {
+                                    releasedCleanly = true
+                                    break
+                                }
 
                                 val dx = change.position.x - prevX
                                 prevX = change.position.x
-                                totalDx = change.position.x - down.position.x
-                                totalDy = change.position.y - down.position.y
 
                                 if (!active) {
                                     // Yield cleanly to verticalScroll when user drags vertically.
@@ -675,6 +726,28 @@ private fun CenterFieldDuplicateSlot(
                                     change.consume()
                                     pendingSteps += accumulator.feedDelta(dx)
                                     flushStepsIfNeeded(force = false)
+                                }
+                            }
+                            if (
+                                !active &&
+                                releasedCleanly &&
+                                !movedBeyondTapSlop &&
+                                currentDirectEditEnabled &&
+                                !currentIsSensitive
+                            ) {
+                                val layout = textLayoutResult
+                                if (layout != null) {
+                                    val textLocalX = (lastPosition.x - textPaddingHPx).coerceAtLeast(0f)
+                                    val textLocalY = (lastPosition.y - textPaddingVPx + verticalScrollState.value)
+                                        .coerceAtLeast(0f)
+                                    val rawOffset = layout.getOffsetForPosition(Offset(textLocalX, textLocalY))
+                                    val aligned = FieldDuplicateSync.alignToUtf16Boundary(
+                                        text = currentState.text,
+                                        offset = rawOffset,
+                                        preferForward = false,
+                                    )
+                                    performScrubStepHaptic(context, tf)
+                                    currentOnTapTextOffset(aligned)
                                 }
                             }
                         } finally {

@@ -23,6 +23,7 @@ data class ImeSettings(
     val duplicateWindowLimitChars: Int = FieldDuplicateSync.DEFAULT_WINDOW_LIMIT_CHARS,
     val duplicateVisibleCharsLimit: Int = FieldDuplicateSync.DEFAULT_VISIBLE_CHARS_LIMIT,
     val duplicateFontSizeSp: Float = FieldDuplicateSync.DEFAULT_FONT_SIZE_SP,
+    val enableDirectDuplicateEdit: Boolean = false,
     val immediateAltGrTilde: Boolean = true,
     val hardwareProfileJson: String = HardwareProfileLoader.toJson(HardwareProfile.DEFAULT),
     val hostFlagSecureActive: Boolean = false,
@@ -63,6 +64,7 @@ object ImeSettingsStore {
     private const val KEY_DUPLICATE_WINDOW_LIMIT_CHARS = "duplicate_window_limit_chars"
     private const val KEY_DUPLICATE_VISIBLE_CHARS_LIMIT = "duplicate_visible_chars_limit"
     private const val KEY_DUPLICATE_FONT_SIZE_SP = "duplicate_font_size_sp"
+    private const val KEY_ENABLE_DIRECT_DUPLICATE_EDIT = "enable_direct_duplicate_edit"
     private const val KEY_IMMEDIATE_ALTGR_TILDE = "immediate_altgr_tilde"
     private const val KEY_HW_PROFILE_JSON = "hw_profile_json"
 
@@ -97,6 +99,7 @@ object ImeSettingsStore {
             putInt(KEY_DUPLICATE_WINDOW_LIMIT_CHARS, next.duplicateWindowLimitChars)
             putInt(KEY_DUPLICATE_VISIBLE_CHARS_LIMIT, next.duplicateVisibleCharsLimit)
             putFloat(KEY_DUPLICATE_FONT_SIZE_SP, next.duplicateFontSizeSp)
+            putBoolean(KEY_ENABLE_DIRECT_DUPLICATE_EDIT, next.enableDirectDuplicateEdit)
             putBoolean(KEY_IMMEDIATE_ALTGR_TILDE, next.immediateAltGrTilde)
             putString(KEY_HW_PROFILE_JSON, next.hardwareProfileJson)
             apply()
@@ -130,6 +133,10 @@ object ImeSettingsStore {
             duplicateWindowLimitChars = sp.getInt(KEY_DUPLICATE_WINDOW_LIMIT_CHARS, default.duplicateWindowLimitChars),
             duplicateVisibleCharsLimit = sp.getInt(KEY_DUPLICATE_VISIBLE_CHARS_LIMIT, default.duplicateVisibleCharsLimit),
             duplicateFontSizeSp = sp.getFloat(KEY_DUPLICATE_FONT_SIZE_SP, default.duplicateFontSizeSp),
+            enableDirectDuplicateEdit = sp.getBoolean(
+                KEY_ENABLE_DIRECT_DUPLICATE_EDIT,
+                default.enableDirectDuplicateEdit,
+            ),
             immediateAltGrTilde = sp.getBoolean(KEY_IMMEDIATE_ALTGR_TILDE, default.immediateAltGrTilde),
             hardwareProfileJson = sp.getString(KEY_HW_PROFILE_JSON, null) ?: default.hardwareProfileJson,
             hostFlagSecureActive = _settings.value.hostFlagSecureActive,

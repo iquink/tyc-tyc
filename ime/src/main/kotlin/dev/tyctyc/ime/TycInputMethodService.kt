@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.SystemClock
+import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
@@ -78,6 +79,7 @@ class TycInputMethodService :
     )
     private val scrubEchoGuard = ScrubEchoGuard()
     private val revisionCoordinator = DuplicateRevisionCoordinator()
+    private val localEditBridge = LocalEditBridge(revisionCoordinator)
 
     private lateinit var hardwareKeyMapper: HardwareKeyMapper
 
@@ -151,6 +153,7 @@ class TycInputMethodService :
                     settings.splitLayoutConfig,
                     settings.fieldDuplicateEnabled,
                     settings.landscapeSplitEnabled,
+                    settings.enableDirectDuplicateEdit,
                     settings.hostFlagSecureActive,
                     isLandscape,
                 ) {
@@ -168,6 +171,7 @@ class TycInputMethodService :
                     fieldPreviewText = if (sensitiveNow) "" else fieldDuplicateState.text,
                     fieldDuplicateState = if (sensitiveNow) FieldDuplicateState.EMPTY else fieldDuplicateState,
                     selectionModeActive = !sensitiveNow && selectionModeActive,
+                    directDuplicateEditEnabled = !sensitiveNow && settings.enableDirectDuplicateEdit,
                     splitLayoutConfig = settings.splitLayoutConfig,
                     duplicateFontSizeSp = settings.duplicateFontSizeSp,
                     duplicateTextMode = settings.duplicateTextMode,
@@ -179,6 +183,7 @@ class TycInputMethodService :
                     onMoveCursorRight = { handleDuplicateNavigationSteps(1) },
                     onScrubCursorSteps = ::handleDuplicateNavigationSteps,
                     onScrubStateChanged = ::handleScrubStateChanged,
+                    onTapDuplicateOffset = ::handleTapInDuplicateSlot,
                     onToggleSelectionMode = ::toggleSelectionMode,
                     onCopySelection = ::handleCopySelection,
                     onCutSelection = ::handleCutSelection,
@@ -375,11 +380,14 @@ class TycInputMethodService :
             is KeyAction.Character -> {
                 clearSelectionMode()
                 val out = action.output(shifted)
+                val appliedLocally = applyLocalCommitIfEnabled(out)
                 inputConnectionQueue.commitText(out)
                 if (shifted && !symbolsActive) {
                     shifted = false
                 }
-                refreshFieldPreviewBestEffort()
+                if (!appliedLocally) {
+                    refreshFieldPreviewBestEffort()
+                }
             }
 
             KeyAction.Shift -> {
@@ -388,20 +396,30 @@ class TycInputMethodService :
 
             KeyAction.Backspace -> {
                 clearSelectionMode()
+                val appliedLocally = applyLocalDeleteIfEnabled()
                 inputConnectionQueue.deleteBackward()
-                refreshFieldPreviewBestEffort()
+                if (!appliedLocally) {
+                    refreshFieldPreviewBestEffort()
+                }
             }
 
             KeyAction.Enter -> {
                 clearSelectionMode()
+                val isMultiLine = ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+                val appliedLocally = if (isMultiLine) applyLocalCommitIfEnabled("\n") else false
                 inputConnectionQueue.performEnter(currentInputEditorInfo)
-                refreshFieldPreviewBestEffort()
+                if (!appliedLocally) {
+                    refreshFieldPreviewBestEffort()
+                }
             }
 
             KeyAction.Space -> {
                 clearSelectionMode()
+                val appliedLocally = applyLocalCommitIfEnabled(" ")
                 inputConnectionQueue.commitText(" ")
-                refreshFieldPreviewBestEffort()
+                if (!appliedLocally) {
+                    refreshFieldPreviewBestEffort()
+                }
             }
 
             KeyAction.SwitchLayout -> {
@@ -455,8 +473,12 @@ class TycInputMethodService :
 
         return when (result) {
             is KeyMapResult.CommitText -> {
+                clearSelectionMode()
+                val appliedLocally = if (!sensitiveNow) applyLocalCommitIfEnabled(result.text) else false
                 inputConnectionQueue.commitText(result.text)
-                refreshFieldPreviewBestEffort()
+                if (!appliedLocally) {
+                    refreshFieldPreviewBestEffort()
+                }
                 true
             }
 
@@ -543,10 +565,93 @@ class TycInputMethodService :
     }
 
     private fun resetDuplicateSyncState() {
+        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
         clearSelectionMode()
         scrubEchoGuard.resetForFieldChange()
-        val resetRev = revisionCoordinator.resetForFieldChange()
-        fieldDuplicateState = FieldDuplicateState.reset(resetRev)
+        fieldDuplicateState = localEditBridge.reset(isSensitive = sensitiveNow)
+    }
+
+    private fun isDirectDuplicateEditActive(): Boolean {
+        val settings = ImeSettingsStore.settings.value
+        val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
+        return !sensitiveNow &&
+            settings.enableDirectDuplicateEdit &&
+            isLandscape &&
+            settings.landscapeSplitEnabled &&
+            settings.fieldDuplicateEnabled
+    }
+
+    private fun applyLocalCommitIfEnabled(text: String): Boolean {
+        if (!isDirectDuplicateEditActive()) return false
+        val mutation = localEditBridge.applyLocalCommit(textToInsert = text, isSensitive = false) ?: return false
+        fieldDuplicateState = mutation.state
+        if (mutation.documentSelStart >= 0 && mutation.documentSelEnd >= 0) {
+            trackedSelStart = mutation.documentSelStart
+            trackedSelEnd = mutation.documentSelEnd
+            scrubEchoGuard.onTargetDispatched(
+                targetOffset = mutation.documentSelEnd,
+                nowMs = SystemClock.uptimeMillis(),
+                revision = mutation.revision,
+            )
+            return true
+        }
+        return false
+    }
+
+    private fun applyLocalDeleteIfEnabled(): Boolean {
+        if (!isDirectDuplicateEditActive()) return false
+        val mutation = localEditBridge.applyLocalDelete(backwardCodePoints = 1, isSensitive = false) ?: return false
+        fieldDuplicateState = mutation.state
+        if (mutation.documentSelStart >= 0 && mutation.documentSelEnd >= 0) {
+            trackedSelStart = mutation.documentSelStart
+            trackedSelEnd = mutation.documentSelEnd
+            scrubEchoGuard.onTargetDispatched(
+                targetOffset = mutation.documentSelEnd,
+                nowMs = SystemClock.uptimeMillis(),
+                revision = mutation.revision,
+            )
+            return true
+        }
+        return false
+    }
+
+    private fun handleTapInDuplicateSlot(localOffset: Int) {
+        if (!isDirectDuplicateEditActive()) return
+        clearSelectionMode()
+        val mutation = localEditBridge.applyLocalTapSelection(
+            localOffset = localOffset,
+            isSensitive = false,
+        ) ?: return
+        val setSelOp = mutation.operation as? LocalEditOp.SetSelection ?: return
+        fieldDuplicateState = mutation.state
+
+        val targetOffset = setSelOp.documentEnd
+        scrubEchoGuard.onBatchEnqueued()
+        inputConnectionQueue.enqueue { ic ->
+            try {
+                if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
+                if (!revisionCoordinator.canApply(mutation.fieldGeneration, mutation.revision)) return@enqueue
+
+                ic.finishComposingText()
+                val rawIc = currentInputConnection
+                if (rawIc != null && rawIc.setSelection(targetOffset, targetOffset)) {
+                    trackedSelStart = targetOffset
+                    trackedSelEnd = targetOffset
+                    scrubEchoGuard.onTargetDispatched(
+                        targetOffset = targetOffset,
+                        nowMs = SystemClock.uptimeMillis(),
+                        revision = mutation.revision,
+                    )
+                } else {
+                    scrubEchoGuard.onFallbackDispatched(
+                        nowMs = SystemClock.uptimeMillis(),
+                        revision = mutation.revision,
+                    )
+                }
+            } finally {
+                scrubEchoGuard.onBatchCompleted()
+            }
+        }
     }
 
     private fun clearSelectionMode() {
@@ -744,11 +849,17 @@ class TycInputMethodService :
                             newSelStart = range.start,
                             newSelEnd = range.end,
                         )
-                        if (locked != null && revisionCoordinator.canApply(batchGen, batchRev)) {
-                            fieldDuplicateState = locked.copy(
-                                revision = batchRev,
-                                syncSource = DuplicateSyncSource.LOCAL_SCRUB,
+                        if (locked != null) {
+                            val synced = localEditBridge.syncLocalState(
+                                updatedState = locked,
+                                candidateGeneration = batchGen,
+                                candidateRevision = batchRev,
+                                source = DuplicateSyncSource.LOCAL_SCRUB,
+                                isSensitive = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive,
                             )
+                            if (synced != null) {
+                                fieldDuplicateState = synced
+                            }
                         }
                         true
                     } else {
@@ -853,11 +964,17 @@ class TycInputMethodService :
                             newSelStart = target,
                             newSelEnd = target,
                         )
-                        if (locked != null && revisionCoordinator.canApply(batchGen, batchRev)) {
-                            fieldDuplicateState = locked.copy(
-                                revision = batchRev,
-                                syncSource = DuplicateSyncSource.LOCAL_SCRUB,
+                        if (locked != null) {
+                            val synced = localEditBridge.syncLocalState(
+                                updatedState = locked,
+                                candidateGeneration = batchGen,
+                                candidateRevision = batchRev,
+                                source = DuplicateSyncSource.LOCAL_SCRUB,
+                                isSensitive = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive,
                             )
+                            if (synced != null) {
+                                fieldDuplicateState = synced
+                            }
                         } else {
                             refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
                         }
@@ -892,8 +1009,7 @@ class TycInputMethodService :
             if (sensitiveNow) {
                 resetDuplicateSyncState()
             } else {
-                val resetRev = revisionCoordinator.nextRevision(DuplicateSyncSource.RESET)
-                fieldDuplicateState = FieldDuplicateState.reset(resetRev)
+                fieldDuplicateState = localEditBridge.reset(isSensitive = false)
             }
             return
         }
@@ -945,14 +1061,18 @@ class TycInputMethodService :
                 },
             )
 
-            if (!isSensitiveInput &&
-                !ImeSettingsStore.settings.value.hostFlagSecureActive &&
-                revisionCoordinator.canApply(refreshGen, refreshRev)
-            ) {
-                fieldDuplicateState = nextState.copy(
-                    revision = refreshRev,
-                    syncSource = source,
-                )
+            val sensitiveNowInside = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
+            val reconciled = localEditBridge.reconcileRemoteSnapshot(
+                remoteState = nextState,
+                candidateGeneration = refreshGen,
+                candidateRevision = refreshRev,
+                source = source,
+                isSensitive = sensitiveNowInside,
+            )
+            if (reconciled.accepted) {
+                fieldDuplicateState = reconciled.state
+            } else if (sensitiveNowInside) {
+                fieldDuplicateState = reconciled.state
             }
         }
     }

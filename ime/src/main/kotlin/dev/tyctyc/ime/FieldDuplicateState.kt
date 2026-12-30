@@ -37,6 +37,7 @@ enum class DuplicateSyncSource {
     SELECTION_ECHO,
     PREVIEW_REFRESH,
     LOCAL_SCRUB,
+    LOCAL_EDIT,
     RESET,
 }
 
@@ -75,6 +76,18 @@ class DuplicateRevisionCoordinator {
      */
     fun canApply(candidateGeneration: Long, candidateRevision: Long): Boolean {
         return candidateGeneration == fieldGeneration && candidateRevision >= currentRevision
+    }
+
+    /**
+     * Adopts an externally-assigned [revision] when reconciling an accepted remote snapshot so
+     * subsequent older revisions are rejected monotonically.
+     */
+    fun adoptRevision(revision: Long, source: DuplicateSyncSource): Long {
+        if (revision > currentRevision) {
+            currentRevision = revision
+        }
+        lastSource = source
+        return currentRevision
     }
 }
 
@@ -237,7 +250,7 @@ object FieldDuplicateSync {
     ): FieldDuplicateState {
         val clampedVisible = clampVisibleCharsLimit(visibleCharsLimit)
         if (state.text.length <= clampedVisible) return state
-        return buildFromFullText(
+        val trimmed = buildFromFullText(
             fullText = state.text,
             rawSelStart = state.selectionStart,
             rawSelEnd = state.selectionEnd,
@@ -245,6 +258,16 @@ object FieldDuplicateSync {
             composingEnd = state.composingEnd,
             maxCodeUnits = clampedVisible,
             isSensitive = false,
+        )
+        val combinedOrigin = when {
+            state.windowOrigin >= 0 && trimmed.windowOrigin >= 0 -> state.windowOrigin + trimmed.windowOrigin
+            trimmed.windowOrigin >= 0 -> trimmed.windowOrigin
+            else -> state.windowOrigin
+        }
+        return trimmed.copy(
+            windowOrigin = combinedOrigin,
+            revision = state.revision,
+            syncSource = state.syncSource,
         )
     }
 

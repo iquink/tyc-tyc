@@ -280,6 +280,13 @@ fun SandboxScreen(
                     },
                 )
                 ToggleRow(
+                    label = "Прямое редактирование в дубликате (LocalEditBridge)",
+                    checked = settings.enableDirectDuplicateEdit,
+                    onCheckedChange = { enabled ->
+                        ImeSettingsStore.update { it.copy(enableDirectDuplicateEdit = enabled) }
+                    },
+                )
+                ToggleRow(
                     label = "Автоскрытие при внешней клавиатуре",
                     checked = settings.autoHideOnHardwareKeyboard,
                     onCheckedChange = { enabled ->
@@ -524,6 +531,13 @@ fun SandboxScreen(
                         val updated = t.substring(0, s) + chunk + t.substring(e)
                         val caret = s + chunk.length
                         normalField = TextFieldValue(updated, TextRange(caret))
+                        markSimSync(
+                            if (settings.enableDirectDuplicateEdit) {
+                                DuplicateSyncSource.LOCAL_EDIT
+                            } else {
+                                DuplicateSyncSource.PREVIEW_REFRESH
+                            },
+                        )
                     }
 
                     fun backspaceNormalField() {
@@ -532,10 +546,24 @@ fun SandboxScreen(
                         val e = normalField.selection.max.coerceIn(0, t.length)
                         if (s != e) {
                             normalField = TextFieldValue(t.substring(0, s) + t.substring(e), TextRange(s))
+                            markSimSync(
+                                if (settings.enableDirectDuplicateEdit) {
+                                    DuplicateSyncSource.LOCAL_EDIT
+                                } else {
+                                    DuplicateSyncSource.PREVIEW_REFRESH
+                                },
+                            )
                         } else if (s > 0) {
                             val del = Utf16TextUtils.backwardDeleteCodeUnits(t.substring(0, s))
                             val newPos = (s - del).coerceAtLeast(0)
                             normalField = TextFieldValue(t.substring(0, newPos) + t.substring(s), TextRange(newPos))
+                            markSimSync(
+                                if (settings.enableDirectDuplicateEdit) {
+                                    DuplicateSyncSource.LOCAL_EDIT
+                                } else {
+                                    DuplicateSyncSource.PREVIEW_REFRESH
+                                },
+                            )
                         }
                     }
 
@@ -594,6 +622,7 @@ fun SandboxScreen(
                         fieldPreviewText = simDuplicateState.text,
                         fieldDuplicateState = simDuplicateState,
                         selectionModeActive = !sensitiveNow && simSelectionMode,
+                        directDuplicateEditEnabled = !sensitiveNow && settings.enableDirectDuplicateEdit,
                         splitLayoutConfig = settings.splitLayoutConfig,
                         duplicateFontSizeSp = settings.duplicateFontSizeSp,
                         duplicateTextMode = settings.duplicateTextMode,
@@ -602,6 +631,23 @@ fun SandboxScreen(
                         onMoveCursorLeft = { moveNormalCaretBySteps(-1) },
                         onMoveCursorRight = { moveNormalCaretBySteps(1) },
                         onScrubCursorSteps = { steps -> moveNormalCaretBySteps(steps) },
+                        onTapDuplicateOffset = { localOffset ->
+                            if (!sensitiveNow && settings.enableDirectDuplicateEdit) {
+                                val docOffset = if (simDuplicateState.windowOrigin >= 0) {
+                                    simDuplicateState.windowOrigin + localOffset
+                                } else {
+                                    localOffset
+                                }.coerceIn(0, normalField.text.length)
+                                val aligned = FieldDuplicateSync.alignToUtf16Boundary(
+                                    text = normalField.text,
+                                    offset = docOffset,
+                                    preferForward = false,
+                                )
+                                simSelectionMode = false
+                                normalField = normalField.copy(selection = TextRange(aligned))
+                                markSimSync(DuplicateSyncSource.LOCAL_EDIT)
+                            }
+                        },
                         onToggleSelectionMode = {
                             if (!sensitiveNow) {
                                 simSelectionMode = !simSelectionMode
