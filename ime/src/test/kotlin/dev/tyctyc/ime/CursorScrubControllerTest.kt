@@ -160,4 +160,37 @@ class CursorScrubControllerTest {
         guard.setScrubbing(false)
         assertFalse(guard.shouldIgnoreEcho(newSelStart = 505, newSelEnd = 505, nowMs = 1800L))
     }
+
+    @Test
+    fun `ScrubEchoGuard binds targets to batch revision and clears state on resetForFieldChange`() {
+        val guard = ScrubEchoGuard(echoTimeoutMs = 300L)
+        guard.setScrubbing(true)
+
+        // Dispatch newer revision 5 targeting offset 40
+        guard.onTargetDispatched(targetOffset = 40, nowMs = 1000L, revision = 5L)
+        assertEquals(5L, guard.activeExpectedRevision)
+
+        // Out-of-order older revision 3 targeting offset 32 MUST NOT overwrite revision 5
+        guard.onTargetDispatched(targetOffset = 32, nowMs = 1020L, revision = 3L)
+        assertEquals(5L, guard.activeExpectedRevision)
+
+        // Stale echo with older revision 4 is dropped immediately
+        assertTrue(guard.shouldIgnoreEcho(newSelStart = 40, newSelEnd = 40, nowMs = 1030L, echoRevision = 4L))
+        // Non-matching offset at current revision is dropped
+        assertTrue(guard.shouldIgnoreEcho(newSelStart = 32, newSelEnd = 32, nowMs = 1035L, echoRevision = 5L))
+        // Exact match at revision 5 is accepted
+        assertFalse(guard.shouldIgnoreEcho(newSelStart = 40, newSelEnd = 40, nowMs = 1040L, echoRevision = 5L))
+
+        // Field change (onStartInputView / isSensitiveInput) resets guard and bumps generation
+        guard.onBatchEnqueued()
+        guard.onSelectionDispatched(selStart = 10, selEnd = 20, nowMs = 2000L, revision = 6L)
+        val prevGen = guard.fieldGeneration
+        guard.resetForFieldChange()
+
+        assertEquals(prevGen + 1L, guard.fieldGeneration)
+        assertFalse(guard.isScrubbing)
+        assertEquals(0L, guard.activeExpectedRevision)
+        // Fresh field onUpdateSelection is accepted immediately without stale blocking
+        assertFalse(guard.shouldIgnoreEcho(newSelStart = 0, newSelEnd = 0, nowMs = 2010L))
+    }
 }

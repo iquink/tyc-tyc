@@ -170,7 +170,14 @@ class ScrubEchoGuard(
     private var inFlightBatches: Int = 0
     private var expectedSelStart: Int? = null
     private var expectedSelEnd: Int? = null
+    private var expectedRevision: Long = 0L
     private var lastDispatchTimeMs: Long = 0L
+
+    var fieldGeneration: Long = 0L
+        private set
+
+    val activeExpectedRevision: Long
+        get() = expectedRevision
 
     val isScrubbing: Boolean
         get() = scrubbing
@@ -183,20 +190,36 @@ class ScrubEchoGuard(
         inFlightBatches += 1
     }
 
-    fun onTargetDispatched(targetOffset: Int, nowMs: Long) {
-        onSelectionDispatched(targetOffset, targetOffset, nowMs)
+    fun onTargetDispatched(
+        targetOffset: Int,
+        nowMs: Long,
+        revision: Long = expectedRevision + 1L,
+    ) {
+        onSelectionDispatched(targetOffset, targetOffset, nowMs, revision)
     }
 
-    fun onSelectionDispatched(selStart: Int, selEnd: Int, nowMs: Long) {
+    fun onSelectionDispatched(
+        selStart: Int,
+        selEnd: Int,
+        nowMs: Long,
+        revision: Long = expectedRevision + 1L,
+    ) {
+        if (revision < expectedRevision) return
         expectedSelStart = selStart
         expectedSelEnd = selEnd
+        expectedRevision = revision
         lastDispatchTimeMs = nowMs
     }
 
-    fun onFallbackDispatched(nowMs: Long) {
+    fun onFallbackDispatched(
+        nowMs: Long,
+        revision: Long = expectedRevision + 1L,
+    ) {
+        if (revision < expectedRevision) return
         // DPAD fallback has no exact expected offset; guard only briefly while in-flight.
         expectedSelStart = null
         expectedSelEnd = null
+        expectedRevision = revision
         lastDispatchTimeMs = nowMs
     }
 
@@ -211,14 +234,31 @@ class ScrubEchoGuard(
         inFlightBatches = 0
         expectedSelStart = null
         expectedSelEnd = null
+        expectedRevision = 0L
         lastDispatchTimeMs = 0L
     }
 
     /**
-     * Returns true if the incoming `onUpdateSelection` callback is a stale echo that should be ignored.
+     * Resets all guard state and advances [fieldGeneration] on field change (`onStartInputView`)
+     * or transition into sensitive input (`isSensitiveInput = true`).
      */
-    fun shouldIgnoreEcho(newSelStart: Int, newSelEnd: Int, nowMs: Long): Boolean {
+    fun resetForFieldChange() {
+        fieldGeneration += 1L
+        reset()
+    }
+
+    /**
+     * Returns true if the incoming `onUpdateSelection` callback is a stale echo that should be ignored.
+     * When [echoRevision] is supplied and lags behind [activeExpectedRevision], drops the echo immediately.
+     */
+    fun shouldIgnoreEcho(
+        newSelStart: Int,
+        newSelEnd: Int,
+        nowMs: Long,
+        echoRevision: Long? = null,
+    ): Boolean {
         if (inFlightBatches > 0) return true
+        if (echoRevision != null && echoRevision < expectedRevision) return true
 
         val expStart = expectedSelStart
         val expEnd = expectedSelEnd

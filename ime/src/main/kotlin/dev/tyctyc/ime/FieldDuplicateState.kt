@@ -31,6 +31,54 @@ data class SelectionRange(
 }
 
 /**
+ * Origin of a [FieldDuplicateState] snapshot for race-free synchronization with `onUpdateSelection`.
+ */
+enum class DuplicateSyncSource {
+    SELECTION_ECHO,
+    PREVIEW_REFRESH,
+    LOCAL_SCRUB,
+    RESET,
+}
+
+/**
+ * Coordinates strictly monotonic snapshot revisions and field-change generations so delayed
+ * asynchronous preview refreshes or selection echoes never overwrite newer local state.
+ */
+class DuplicateRevisionCoordinator {
+    var currentRevision: Long = 0L
+        private set
+
+    var fieldGeneration: Long = 0L
+        private set
+
+    var lastSource: DuplicateSyncSource = DuplicateSyncSource.RESET
+        private set
+
+    fun nextRevision(source: DuplicateSyncSource): Long {
+        currentRevision += 1L
+        lastSource = source
+        return currentRevision
+    }
+
+    /**
+     * Bumps [fieldGeneration] and allocates a new [DuplicateSyncSource.RESET] revision when
+     * switching fields (`onStartInputView`) or entering sensitive mode (`isSensitiveInput = true`).
+     */
+    fun resetForFieldChange(): Long {
+        fieldGeneration += 1L
+        return nextRevision(DuplicateSyncSource.RESET)
+    }
+
+    /**
+     * Returns true only if the candidate belongs to the active [fieldGeneration] and is not older
+     * than [currentRevision].
+     */
+    fun canApply(candidateGeneration: Long, candidateRevision: Long): Boolean {
+        return candidateGeneration == fieldGeneration && candidateRevision >= currentRevision
+    }
+}
+
+/**
  * Result of normalizing line breaks (`\r\n`, `\r`, `\n`, Unicode separators) with exact
  * remapped selection/composing indices so caret alignment never drifts.
  */
@@ -57,6 +105,10 @@ data class FieldDuplicateState(
     val composingEnd: Int = -1,
     /** Start offset of [text] within the source document when windowed; -1 if unknown. */
     val windowOrigin: Int = -1,
+    /** Strictly monotonic revision of this preview snapshot. */
+    val revision: Long = 0L,
+    /** Source that produced this snapshot. */
+    val syncSource: DuplicateSyncSource = DuplicateSyncSource.RESET,
 ) {
     val normalizedSelectionStart: Int
         get() = FieldDuplicateSync.alignToUtf16Boundary(
@@ -123,6 +175,11 @@ data class FieldDuplicateState(
 
     companion object {
         val EMPTY = FieldDuplicateState()
+
+        fun reset(revision: Long): FieldDuplicateState = FieldDuplicateState(
+            revision = revision,
+            syncSource = DuplicateSyncSource.RESET,
+        )
     }
 }
 
@@ -424,6 +481,7 @@ object FieldDuplicateSync {
         return current.copy(
             selectionStart = alignToUtf16Boundary(current.text, localStart, preferForward = false),
             selectionEnd = alignToUtf16Boundary(current.text, localEnd, preferForward = localEnd >= localStart),
+            syncSource = DuplicateSyncSource.LOCAL_SCRUB,
         )
     }
 

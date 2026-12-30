@@ -569,5 +569,44 @@ class FieldDuplicateSyncTest {
         )
         assertEquals(initial.text, locked?.text)
         assertEquals(initial.caretIndex + 10, locked?.caretIndex)
+        assertEquals(DuplicateSyncSource.LOCAL_SCRUB, locked?.syncSource)
+    }
+
+    @Test
+    fun `DuplicateRevisionCoordinator drops stale revisions and invalidates previous field generation on reset`() {
+        val coordinator = DuplicateRevisionCoordinator()
+        assertEquals(0L, coordinator.currentRevision)
+        assertEquals(0L, coordinator.fieldGeneration)
+
+        val gen1 = coordinator.fieldGeneration
+        val refreshRev = coordinator.nextRevision(DuplicateSyncSource.PREVIEW_REFRESH)
+        assertEquals(1L, refreshRev)
+        assertEquals(DuplicateSyncSource.PREVIEW_REFRESH, coordinator.lastSource)
+        assertTrue(coordinator.canApply(gen1, refreshRev))
+
+        // Newer LOCAL_SCRUB advances revision to 2 -> delayed refreshRev (1) MUST be rejected!
+        val scrubRev = coordinator.nextRevision(DuplicateSyncSource.LOCAL_SCRUB)
+        assertEquals(2L, scrubRev)
+        assertFalse(coordinator.canApply(gen1, refreshRev))
+        assertTrue(coordinator.canApply(gen1, scrubRev))
+
+        // Field switch / sensitive transition bumps generation and stamps RESET
+        val resetRev = coordinator.resetForFieldChange()
+        assertEquals(3L, resetRev)
+        assertEquals(1L, coordinator.fieldGeneration)
+        assertEquals(DuplicateSyncSource.RESET, coordinator.lastSource)
+
+        // Any queued callback from gen1 (even if rev checked) MUST be rejected
+        assertFalse(coordinator.canApply(gen1, scrubRev))
+        assertFalse(coordinator.canApply(gen1, resetRev))
+
+        // New field echo on gen2 is accepted cleanly
+        val echoRev = coordinator.nextRevision(DuplicateSyncSource.SELECTION_ECHO)
+        assertTrue(coordinator.canApply(coordinator.fieldGeneration, echoRev))
+
+        val resetState = FieldDuplicateState.reset(resetRev)
+        assertEquals("", resetState.text)
+        assertEquals(resetRev, resetState.revision)
+        assertEquals(DuplicateSyncSource.RESET, resetState.syncSource)
     }
 }

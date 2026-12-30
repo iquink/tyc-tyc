@@ -77,6 +77,7 @@ class TycInputMethodService :
         connectionProvider = { currentInputConnection?.let(::AndroidInputConnectionPort) },
     )
     private val scrubEchoGuard = ScrubEchoGuard()
+    private val revisionCoordinator = DuplicateRevisionCoordinator()
 
     private lateinit var hardwareKeyMapper: HardwareKeyMapper
 
@@ -218,12 +219,8 @@ class TycInputMethodService :
         trackedSelEnd = attribute?.initialSelEnd ?: -1
         trackedCandidatesStart = -1
         trackedCandidatesEnd = -1
-        clearSelectionMode()
-        scrubEchoGuard.reset()
+        resetDuplicateSyncState()
         updateSensitivity(attribute)
-        if (isSensitiveInput) {
-            fieldDuplicateState = FieldDuplicateState.EMPTY
-        }
     }
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
@@ -235,24 +232,24 @@ class TycInputMethodService :
         refreshPortraitBottomNavInset()
         inputComposeView?.let(ViewCompat::requestApplyInsets)
         syncHardwareProfileIfChanged()
+        // Reset echo guard and advance field generation on field view start.
+        resetDuplicateSyncState()
         updateSensitivity(editorInfo)
-        refreshFieldPreviewBestEffort()
+        refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        fieldDuplicateState = FieldDuplicateState.EMPTY
+        resetDuplicateSyncState()
     }
 
     override fun onFinishInput() {
         super.onFinishInput()
         inputConnectionQueue.clearPending()
         hardwareKeyMapper.resetTracking()
-        clearSelectionMode()
-        scrubEchoGuard.reset()
-        fieldDuplicateState = FieldDuplicateState.EMPTY
+        resetDuplicateSyncState()
         trackedSelStart = -1
         trackedSelEnd = -1
         trackedCandidatesStart = -1
@@ -278,9 +275,7 @@ class TycInputMethodService :
         )
         val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
         if (sensitiveNow) {
-            clearSelectionMode()
-            scrubEchoGuard.reset()
-            fieldDuplicateState = FieldDuplicateState.EMPTY
+            resetDuplicateSyncState()
             return
         }
         if (scrubEchoGuard.shouldIgnoreEcho(newSelStart, newSelEnd, SystemClock.uptimeMillis())) {
@@ -314,7 +309,7 @@ class TycInputMethodService :
         }
         trackedCandidatesStart = candidatesStart
         trackedCandidatesEnd = candidatesEnd
-        refreshFieldPreviewBestEffort()
+        refreshFieldPreviewBestEffort(source = DuplicateSyncSource.SELECTION_ECHO)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -543,10 +538,15 @@ class TycInputMethodService :
             hostFlagSecureActive = settings.hostFlagSecureActive,
         )
         if (isSensitiveInput) {
-            clearSelectionMode()
-            scrubEchoGuard.reset()
-            fieldDuplicateState = FieldDuplicateState.EMPTY
+            resetDuplicateSyncState()
         }
+    }
+
+    private fun resetDuplicateSyncState() {
+        clearSelectionMode()
+        scrubEchoGuard.resetForFieldChange()
+        val resetRev = revisionCoordinator.resetForFieldChange()
+        fieldDuplicateState = FieldDuplicateState.reset(resetRev)
     }
 
     private fun clearSelectionMode() {
@@ -694,11 +694,15 @@ class TycInputMethodService :
         val settings = ImeSettingsStore.settings.value
         val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
         if (sensitiveNow) return
-        selectionAnchor = null
 
+        val batchGen = revisionCoordinator.fieldGeneration
+        val batchRev = revisionCoordinator.nextRevision(DuplicateSyncSource.LOCAL_SCRUB)
         scrubEchoGuard.onBatchEnqueued()
         inputConnectionQueue.enqueue { ic ->
             try {
+                if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
+                if (!revisionCoordinator.canApply(batchGen, batchRev)) return@enqueue
+
                 ic.finishComposingText()
                 val rawIc = currentInputConnection
                 val updated = if (rawIc != null && trackedSelStart >= 0 && trackedSelEnd >= 0) {
@@ -729,14 +733,22 @@ class TycInputMethodService :
                     if (range != null && rawIc.setSelection(range.start, range.end)) {
                         trackedSelStart = range.start
                         trackedSelEnd = range.end
-                        scrubEchoGuard.onSelectionDispatched(range.start, range.end, SystemClock.uptimeMillis())
+                        scrubEchoGuard.onSelectionDispatched(
+                            selStart = range.start,
+                            selEnd = range.end,
+                            nowMs = SystemClock.uptimeMillis(),
+                            revision = batchRev,
+                        )
                         val locked = FieldDuplicateSync.updateCaretInLockedWindow(
                             current = fieldDuplicateState,
                             newSelStart = range.start,
                             newSelEnd = range.end,
                         )
-                        if (locked != null) {
-                            fieldDuplicateState = locked
+                        if (locked != null && revisionCoordinator.canApply(batchGen, batchRev)) {
+                            fieldDuplicateState = locked.copy(
+                                revision = batchRev,
+                                syncSource = DuplicateSyncSource.LOCAL_SCRUB,
+                            )
                         }
                         true
                     } else {
@@ -753,26 +765,26 @@ class TycInputMethodService :
                         rawIc?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, dpadCode, 0, KeyEvent.META_SHIFT_ON))
                         rawIc?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, dpadCode, 0, KeyEvent.META_SHIFT_ON))
                     }
-                    scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis())
+                    scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis(), revision = batchRev)
                 }
             } finally {
                 scrubEchoGuard.onBatchCompleted()
             }
         }
         if (!scrubEchoGuard.isScrubbing || fieldDuplicateState.text.isEmpty()) {
-            refreshFieldPreviewBestEffort()
+            refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
         }
     }
 
     private fun handleScrubStateChanged(active: Boolean) {
         val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
         if (sensitiveNow) {
-            scrubEchoGuard.reset()
+            resetDuplicateSyncState()
             return
         }
         scrubEchoGuard.setScrubbing(active)
         if (!active) {
-            refreshFieldPreviewBestEffort()
+            refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
         }
     }
 
@@ -790,9 +802,14 @@ class TycInputMethodService :
         if (sensitiveNow) return
         selectionAnchor = null
 
+        val batchGen = revisionCoordinator.fieldGeneration
+        val batchRev = revisionCoordinator.nextRevision(DuplicateSyncSource.LOCAL_SCRUB)
         scrubEchoGuard.onBatchEnqueued()
         inputConnectionQueue.enqueue { ic ->
             try {
+                if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
+                if (!revisionCoordinator.canApply(batchGen, batchRev)) return@enqueue
+
                 ic.finishComposingText()
                 val rawIc = currentInputConnection
                 val movedBySelection = if (rawIc != null && trackedSelStart >= 0 && trackedSelEnd >= 0) {
@@ -826,16 +843,23 @@ class TycInputMethodService :
                     if (target != null && rawIc.setSelection(target, target)) {
                         trackedSelStart = target
                         trackedSelEnd = target
-                        scrubEchoGuard.onTargetDispatched(target, SystemClock.uptimeMillis())
+                        scrubEchoGuard.onTargetDispatched(
+                            targetOffset = target,
+                            nowMs = SystemClock.uptimeMillis(),
+                            revision = batchRev,
+                        )
                         val locked = FieldDuplicateSync.updateCaretInLockedWindow(
                             current = fieldDuplicateState,
                             newSelStart = target,
                             newSelEnd = target,
                         )
-                        if (locked != null) {
-                            fieldDuplicateState = locked
+                        if (locked != null && revisionCoordinator.canApply(batchGen, batchRev)) {
+                            fieldDuplicateState = locked.copy(
+                                revision = batchRev,
+                                syncSource = DuplicateSyncSource.LOCAL_SCRUB,
+                            )
                         } else {
-                            refreshFieldPreviewBestEffort()
+                            refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
                         }
                         true
                     } else {
@@ -850,8 +874,8 @@ class TycInputMethodService :
                     repeat(kotlin.math.abs(steps)) {
                         sendDownUpKeyEvents(dpadCode)
                     }
-                    scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis())
-                    refreshFieldPreviewBestEffort()
+                    scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis(), revision = batchRev)
+                    refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
                 }
             } finally {
                 scrubEchoGuard.onBatchCompleted()
@@ -859,21 +883,33 @@ class TycInputMethodService :
         }
     }
 
-    private fun refreshFieldPreviewBestEffort() {
+    private fun refreshFieldPreviewBestEffort(
+        source: DuplicateSyncSource = DuplicateSyncSource.PREVIEW_REFRESH,
+    ) {
         val settings = ImeSettingsStore.settings.value
         val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
         if (sensitiveNow || !isLandscape || !settings.landscapeSplitEnabled || !settings.fieldDuplicateEnabled) {
-            fieldDuplicateState = FieldDuplicateState.EMPTY
+            if (sensitiveNow) {
+                resetDuplicateSyncState()
+            } else {
+                val resetRev = revisionCoordinator.nextRevision(DuplicateSyncSource.RESET)
+                fieldDuplicateState = FieldDuplicateState.reset(resetRev)
+            }
             return
         }
 
         val modeSnapshot = settings.duplicateTextMode
         val limitSnapshot = settings.duplicateWindowLimitChars
         val visibleLimitSnapshot = settings.duplicateVisibleCharsLimit
+        val refreshGen = revisionCoordinator.fieldGeneration
+        val refreshRev = revisionCoordinator.nextRevision(source)
 
         inputConnectionQueue.enqueue { ic ->
             if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) {
-                fieldDuplicateState = FieldDuplicateState.EMPTY
+                resetDuplicateSyncState()
+                return@enqueue
+            }
+            if (!revisionCoordinator.canApply(refreshGen, refreshRev)) {
                 return@enqueue
             }
 
@@ -909,10 +945,14 @@ class TycInputMethodService :
                 },
             )
 
-            fieldDuplicateState = if (!isSensitiveInput && !ImeSettingsStore.settings.value.hostFlagSecureActive) {
-                nextState
-            } else {
-                FieldDuplicateState.EMPTY
+            if (!isSensitiveInput &&
+                !ImeSettingsStore.settings.value.hostFlagSecureActive &&
+                revisionCoordinator.canApply(refreshGen, refreshRev)
+            ) {
+                fieldDuplicateState = nextState.copy(
+                    revision = refreshRev,
+                    syncSource = source,
+                )
             }
         }
     }

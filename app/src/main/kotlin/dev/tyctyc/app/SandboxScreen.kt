@@ -30,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,8 @@ import androidx.compose.ui.unit.sp
 import dev.tyctyc.hardware.HardwareProfile
 import dev.tyctyc.hardware.HardwareProfileLoader
 import dev.tyctyc.ime.CursorScrubMath
+import dev.tyctyc.ime.DuplicateRevisionCoordinator
+import dev.tyctyc.ime.DuplicateSyncSource
 import dev.tyctyc.ime.DuplicateTextMode
 import dev.tyctyc.ime.FieldDuplicateState
 import dev.tyctyc.ime.FieldDuplicateSync
@@ -90,6 +93,18 @@ fun SandboxScreen(
     var simSymbols by remember { mutableStateOf(false) }
     var simSelectionMode by remember { mutableStateOf(false) }
     var simSelectionActionStatus by remember { mutableStateOf<String?>(null) }
+    val simRevisionCoordinator = remember { DuplicateRevisionCoordinator() }
+    var simSyncRevision by remember { mutableStateOf(0L) }
+    var simSyncSource by remember { mutableStateOf(DuplicateSyncSource.RESET) }
+
+    fun markSimSync(source: DuplicateSyncSource) {
+        simSyncRevision = if (source == DuplicateSyncSource.RESET) {
+            simRevisionCoordinator.resetForFieldChange()
+        } else {
+            simRevisionCoordinator.nextRevision(source)
+        }
+        simSyncSource = source
+    }
 
     // Hardware profile JSON editor state
     var profileDraft by remember(settings.hardwareProfileJson) {
@@ -98,6 +113,12 @@ fun SandboxScreen(
     var profileStatus by remember { mutableStateOf("Активен валидный профиль (default)") }
 
     val sensitiveNow = passwordFocused || settings.hostFlagSecureActive
+
+    LaunchedEffect(sensitiveNow) {
+        if (sensitiveNow) {
+            markSimSync(DuplicateSyncSource.RESET)
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -145,7 +166,10 @@ fun SandboxScreen(
             SectionCard(title = "2. Тестовые поля") {
                 OutlinedTextField(
                     value = normalField,
-                    onValueChange = { normalField = it },
+                    onValueChange = {
+                        normalField = it
+                        markSimSync(DuplicateSyncSource.SELECTION_ECHO)
+                    },
                     label = { Text("Обычное поле (ЙЦУКЕН / Nordic / US)") },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -168,6 +192,7 @@ fun SandboxScreen(
                             onPasswordFocusChanged(false)
                             simSelectionMode = false
                             normalField = TextFieldValue(sample, TextRange(sample.length))
+                            markSimSync(DuplicateSyncSource.PREVIEW_REFRESH)
                         },
                         modifier = Modifier.weight(1f),
                     ) {
@@ -182,6 +207,7 @@ fun SandboxScreen(
                             onPasswordFocusChanged(false)
                             simSelectionMode = true
                             normalField = TextFieldValue(sample, TextRange(start, end))
+                            markSimSync(DuplicateSyncSource.PREVIEW_REFRESH)
                         },
                         modifier = Modifier.weight(1f),
                     ) {
@@ -202,6 +228,7 @@ fun SandboxScreen(
                         simSelectionMode = false
                         val midCaret = FieldDuplicateSync.alignToUtf16Boundary(longSample, longSample.length / 2)
                         normalField = TextFieldValue(longSample, TextRange(midCaret))
+                        markSimSync(DuplicateSyncSource.PREVIEW_REFRESH)
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -435,7 +462,7 @@ fun SandboxScreen(
                 val lastSimWindowOrigin = remember { IntArray(1) { -1 } }
                 val simDuplicateState = if (sensitiveNow) {
                     lastSimWindowOrigin[0] = -1
-                    FieldDuplicateState.EMPTY
+                    FieldDuplicateState.reset(simSyncRevision)
                 } else {
                     val comp = normalField.composition
                     FieldDuplicateSync.buildForModeFromText(
@@ -451,7 +478,10 @@ fun SandboxScreen(
                         previousWindowOrigin = lastSimWindowOrigin[0],
                     ).also { state ->
                         lastSimWindowOrigin[0] = state.windowOrigin
-                    }
+                    }.copy(
+                        revision = simSyncRevision,
+                        syncSource = simSyncSource,
+                    )
                 }
 
                 Text(
@@ -462,6 +492,12 @@ fun SandboxScreen(
                     },
                     fontSize = 12.sp,
                     color = Color(0xFFAEB6C2),
+                )
+                Text(
+                    text = "sync: rev=#${simDuplicateState.revision} • source=${simDuplicateState.syncSource.name} • gen=${simRevisionCoordinator.fieldGeneration}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    color = Color(0xFF8B949E),
                 )
                 val actionStatus = simSelectionActionStatus
                 if (!sensitiveNow && actionStatus != null) {
@@ -522,6 +558,7 @@ fun SandboxScreen(
                             )
                             normalField = normalField.copy(selection = TextRange(target))
                         }
+                        markSimSync(DuplicateSyncSource.LOCAL_SCRUB)
                     }
 
                     fun writeSimClipboard(text: String): Boolean {
