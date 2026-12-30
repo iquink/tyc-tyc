@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tyctyc.ime.DuplicateContextAction
@@ -75,6 +77,7 @@ import dev.tyctyc.ime.DuplicateTextMode
 import dev.tyctyc.ime.FieldDuplicateState
 import dev.tyctyc.ime.FieldDuplicateSync
 import dev.tyctyc.ime.KeyboardInsetsBounds
+import dev.tyctyc.ime.LocalEditBridge
 import dev.tyctyc.ime.SelectionActionHelper
 import dev.tyctyc.layouts.KeyAction
 import dev.tyctyc.layouts.KeyRow
@@ -90,6 +93,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val KeyboardBg = Color(0xFF1A1C1E)
 private val KeyBgNormal = Color(0xFF2D3136)
@@ -135,6 +139,7 @@ fun KeyboardView(
     touchFeel: TouchFeelConfig = TouchFeelConfig.DEFAULT,
     onKeyAction: (KeyAction) -> Unit,
     onTapDuplicateOffset: (Int) -> Unit = {},
+    onSelectRange: (Int, Int) -> Unit = { _, _ -> },
     onSelectAll: () -> Unit = {},
     onPasteClipboard: () -> Unit = {},
     onCopySelection: () -> Unit = {},
@@ -246,7 +251,7 @@ fun KeyboardView(
                     fontSizeSp = duplicateFontSizeSp,
                     touchFeel = touchFeel,
                     onTapTextOffset = { tappedOffset ->
-                        if (!isSensitiveInput && directDuplicateEditEnabled) {
+                        if (!isSensitiveInput && (directDuplicateEditEnabled || resolvedDuplicateState.hasSelectionRange)) {
                             val originDelta = if (
                                 resolvedDuplicateState.windowOrigin >= 0 &&
                                 baseDuplicateState.windowOrigin >= 0
@@ -259,6 +264,22 @@ fun KeyboardView(
                             val mappedOffset = (tappedOffset + originDelta)
                                 .coerceIn(0, baseDuplicateState.text.length)
                             onTapDuplicateOffset(mappedOffset)
+                        }
+                    },
+                    onSelectRange = { selStart, selEnd ->
+                        if (!isSensitiveInput) {
+                            val originDelta = if (
+                                resolvedDuplicateState.windowOrigin >= 0 &&
+                                baseDuplicateState.windowOrigin >= 0
+                            ) {
+                                (resolvedDuplicateState.windowOrigin - baseDuplicateState.windowOrigin)
+                                    .coerceAtLeast(0)
+                            } else {
+                                0
+                            }
+                            val mappedStart = (selStart + originDelta).coerceIn(0, baseDuplicateState.text.length)
+                            val mappedEnd = (selEnd + originDelta).coerceIn(0, baseDuplicateState.text.length)
+                            onSelectRange(mappedStart, mappedEnd)
                         }
                     },
                     onSelectAll = onSelectAll,
@@ -346,7 +367,7 @@ fun KeyboardView(
                                 fontSizeSp = duplicateFontSizeSp,
                                 touchFeel = touchFeel,
                                 onTapTextOffset = { tappedOffset ->
-                                    if (!isSensitiveInput && directDuplicateEditEnabled) {
+                                    if (!isSensitiveInput && (directDuplicateEditEnabled || resolvedDuplicateState.hasSelectionRange)) {
                                         val originDelta = if (
                                             resolvedDuplicateState.windowOrigin >= 0 &&
                                             baseDuplicateState.windowOrigin >= 0
@@ -359,6 +380,22 @@ fun KeyboardView(
                                         val mappedOffset = (tappedOffset + originDelta)
                                             .coerceIn(0, baseDuplicateState.text.length)
                                         onTapDuplicateOffset(mappedOffset)
+                                    }
+                                },
+                                onSelectRange = { selStart, selEnd ->
+                                    if (!isSensitiveInput) {
+                                        val originDelta = if (
+                                            resolvedDuplicateState.windowOrigin >= 0 &&
+                                            baseDuplicateState.windowOrigin >= 0
+                                        ) {
+                                            (resolvedDuplicateState.windowOrigin - baseDuplicateState.windowOrigin)
+                                                .coerceAtLeast(0)
+                                        } else {
+                                            0
+                                        }
+                                        val mappedStart = (selStart + originDelta).coerceIn(0, baseDuplicateState.text.length)
+                                        val mappedEnd = (selEnd + originDelta).coerceIn(0, baseDuplicateState.text.length)
+                                        onSelectRange(mappedStart, mappedEnd)
                                     }
                                 },
                                 onSelectAll = onSelectAll,
@@ -495,6 +532,7 @@ private fun CenterFieldDuplicateSlot(
     fontSizeSp: Float,
     touchFeel: TouchFeelConfig,
     onTapTextOffset: (Int) -> Unit,
+    onSelectRange: (Int, Int) -> Unit,
     onSelectAll: () -> Unit,
     onPasteClipboard: () -> Unit,
     onCopySelection: () -> Unit,
@@ -514,16 +552,20 @@ private fun CenterFieldDuplicateSlot(
 
     val context = LocalContext.current
     val density = LocalDensity.current
+    val gestureScope = rememberCoroutineScope()
     val verticalScrollState = rememberScrollState()
     val currentState by rememberUpdatedState(state)
     val currentTouchFeel by rememberUpdatedState(touchFeel)
     val currentDirectEditEnabled by rememberUpdatedState(directDuplicateEditEnabled)
     val currentIsSensitive by rememberUpdatedState(isSensitiveInput)
     val currentOnTapTextOffset by rememberUpdatedState(onTapTextOffset)
+    val currentOnSelectRange by rememberUpdatedState(onSelectRange)
 
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var viewportWidthPx by remember { mutableStateOf(0) }
     var viewportHeightPx by remember { mutableStateOf(0) }
     var caretVisible by remember { mutableStateOf(true) }
+    var isDraggingHandle by remember { mutableStateOf(false) }
     var lastAutoScrolledStateKey by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
     var clearArmed by remember { mutableStateOf(false) }
     var overflowExpanded by remember { mutableStateOf(false) }
@@ -558,11 +600,11 @@ private fun CenterFieldDuplicateSlot(
 
     // True TextArea vertical-only auto-scroll:
     // - Never triggers any InputConnection refresh on verticalScroll frames.
-    // - Never snaps scroll back to the end of the field while user is scrolling or when only
-    //   layout/viewport/revision updates without an actual text or caret change.
+    // - Never snaps scroll back to the end of the field while user is scrolling, dragging a
+    //   selection handle, or when only layout/viewport/revision updates without a text/caret change.
     LaunchedEffect(state.text, state.selectionStart, state.selectionEnd, textLayoutResult, viewportHeightPx) {
         val layout = textLayoutResult ?: return@LaunchedEffect
-        if (viewportHeightPx <= 0 || verticalScrollState.isScrollInProgress) return@LaunchedEffect
+        if (viewportHeightPx <= 0 || verticalScrollState.isScrollInProgress || isDraggingHandle) return@LaunchedEffect
         val currentKey = Triple(state.text, state.selectionStart, state.selectionEnd)
         if (lastAutoScrolledStateKey == currentKey) return@LaunchedEffect
         lastAutoScrolledStateKey = currentKey
@@ -791,131 +833,279 @@ private fun CenterFieldDuplicateSlot(
                     }
                 }
 
-                // Pure verticalScroll multi-line TextArea + tap-to-caret (zero horizontal scrub)
+                // Pure verticalScroll multi-line TextArea + interactive tap/double/triple/long-press
+                // selection + compact left/right draggable selection handles (zero swipe-scrubbing).
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(6.dp))
                         .clipToBounds()
-                        .onSizeChanged { viewportHeightPx = it.height }
-                        .background(Color(0xFF171A1E))
-                        .pointerInput(Unit) {
-                            val tapSlopPx = viewConfiguration.touchSlop
-                            val textPaddingHPx = with(density) { 6.dp.toPx() }
-                            val textPaddingVPx = with(density) { 4.dp.toPx() }
+                        .onSizeChanged {
+                            viewportWidthPx = it.width
+                            viewportHeightPx = it.height
+                        }
+                        .background(Color(0xFF171A1E)),
+                ) {
+                    val textPaddingHPx = with(density) { 6.dp.toPx() }
+                    val textPaddingVPx = with(density) { 4.dp.toPx() }
 
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val wasScrollingOnDown = verticalScrollState.isScrollInProgress
-                                val tf = currentTouchFeel
-                                var lastPosition = down.position
-                                var movedBeyondTapSlop = false
-                                var releasedCleanly = false
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                val tapSlopPx = viewConfiguration.touchSlop
+                                val doubleTapTimeoutMs = viewConfiguration.doubleTapTimeoutMillis
+                                val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+                                val doubleTapSlopPx = with(density) { 28.dp.toPx() }
+                                var lastTapTimeMs = 0L
+                                var lastTapPos = Offset.Zero
+                                var consecutiveTapCount = 0
 
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Main)
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    lastPosition = change.position
-                                    val totalDx = change.position.x - down.position.x
-                                    val totalDy = change.position.y - down.position.y
-                                    if (abs(totalDx) >= tapSlopPx || abs(totalDy) >= tapSlopPx) {
-                                        movedBeyondTapSlop = true
-                                    }
-                                    if (!change.pressed) {
-                                        releasedCleanly = true
-                                        break
-                                    }
+                                fun resolveAlignedOffset(viewportPos: Offset): Int? {
+                                    val layout = textLayoutResult ?: return null
+                                    val textLocalX = (viewportPos.x - textPaddingHPx).coerceAtLeast(0f)
+                                    val textLocalY = (viewportPos.y - textPaddingVPx + verticalScrollState.value)
+                                        .coerceAtLeast(0f)
+                                    val rawOffset = layout.getOffsetForPosition(Offset(textLocalX, textLocalY))
+                                    return FieldDuplicateSync.alignToUtf16Boundary(
+                                        text = currentState.text,
+                                        offset = rawOffset,
+                                        preferForward = false,
+                                    )
                                 }
 
-                                if (
-                                    releasedCleanly &&
-                                    !movedBeyondTapSlop &&
-                                    !wasScrollingOnDown &&
-                                    !verticalScrollState.isScrollInProgress &&
-                                    currentDirectEditEnabled &&
-                                    !currentIsSensitive
-                                ) {
-                                    val layout = textLayoutResult
-                                    if (layout != null) {
-                                        val textLocalX = (lastPosition.x - textPaddingHPx).coerceAtLeast(0f)
-                                        val textLocalY = (lastPosition.y - textPaddingVPx + verticalScrollState.value)
-                                            .coerceAtLeast(0f)
-                                        val rawOffset = layout.getOffsetForPosition(Offset(textLocalX, textLocalY))
-                                        val aligned = FieldDuplicateSync.alignToUtf16Boundary(
-                                            text = currentState.text,
-                                            offset = rawOffset,
-                                            preferForward = false,
-                                        )
-                                        performLightTapHaptic(context, tf)
-                                        currentOnTapTextOffset(aligned)
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val wasScrollingOnDown = verticalScrollState.isScrollInProgress
+                                    val tf = currentTouchFeel
+                                    var lastPosition = down.position
+                                    var movedBeyondTapSlop = false
+                                    var releasedCleanly = false
+                                    var longPressFired = false
+
+                                    val longPressJob: Job? = if (
+                                        !wasScrollingOnDown &&
+                                        !currentIsSensitive &&
+                                        currentState.text.isNotEmpty()
+                                    ) {
+                                        gestureScope.launch {
+                                            delay(longPressTimeoutMs)
+                                            if (!movedBeyondTapSlop && !verticalScrollState.isScrollInProgress && !currentIsSensitive) {
+                                                val aligned = resolveAlignedOffset(down.position)
+                                                if (aligned != null && currentState.text.isNotEmpty()) {
+                                                    longPressFired = true
+                                                    consecutiveTapCount = 0
+                                                    val para = LocalEditBridge.paragraphRangeAt(currentState.text, aligned)
+                                                    performKeyHaptic(context, tf)
+                                                    currentOnSelectRange(para.start, para.end)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
+
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Main)
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            lastPosition = change.position
+                                            val totalDx = change.position.x - down.position.x
+                                            val totalDy = change.position.y - down.position.y
+                                            if (abs(totalDx) >= tapSlopPx || abs(totalDy) >= tapSlopPx) {
+                                                movedBeyondTapSlop = true
+                                                longPressJob?.cancel()
+                                            }
+                                            if (!change.pressed) {
+                                                releasedCleanly = true
+                                                break
+                                            }
+                                        }
+                                    } finally {
+                                        longPressJob?.cancel()
+                                    }
+
+                                    if (
+                                        !longPressFired &&
+                                        releasedCleanly &&
+                                        !movedBeyondTapSlop &&
+                                        !wasScrollingOnDown &&
+                                        !verticalScrollState.isScrollInProgress &&
+                                        !currentIsSensitive
+                                    ) {
+                                        val aligned = resolveAlignedOffset(lastPosition)
+                                        if (aligned != null) {
+                                            val now = SystemClock.uptimeMillis()
+                                            val dist = (lastPosition - lastTapPos).getDistance()
+                                            consecutiveTapCount = if (
+                                                now - lastTapTimeMs <= doubleTapTimeoutMs &&
+                                                dist <= doubleTapSlopPx
+                                            ) {
+                                                (consecutiveTapCount + 1).coerceAtMost(3)
+                                            } else {
+                                                1
+                                            }
+                                            lastTapTimeMs = now
+                                            lastTapPos = lastPosition
+
+                                            when {
+                                                consecutiveTapCount >= 3 && currentState.text.isNotEmpty() -> {
+                                                    consecutiveTapCount = 0
+                                                    val para = LocalEditBridge.paragraphRangeAt(currentState.text, aligned)
+                                                    performKeyHaptic(context, tf)
+                                                    currentOnSelectRange(para.start, para.end)
+                                                }
+                                                consecutiveTapCount == 2 && currentState.text.isNotEmpty() -> {
+                                                    val word = LocalEditBridge.wordRangeAt(currentState.text, aligned)
+                                                    performLightTapHaptic(context, tf)
+                                                    currentOnSelectRange(word.start, word.end)
+                                                }
+                                                currentDirectEditEnabled || currentState.hasSelectionRange -> {
+                                                    performLightTapHaptic(context, tf)
+                                                    currentOnTapTextOffset(aligned)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            .verticalScroll(verticalScrollState)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.TopStart,
+                    ) {
+                        Text(
+                            text = annotatedPreview,
+                            style = previewTextStyle,
+                            softWrap = true,
+                            maxLines = Int.MAX_VALUE,
+                            overflow = TextOverflow.Clip,
+                            onTextLayout = { textLayoutResult = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .drawWithContent {
+                                    drawContent()
+                                    val layout = textLayoutResult
+                                    if (state.hasSelectionRange && layout != null) {
+                                        val anchorStrokePx = 1.5.dp.toPx()
+                                        val safeAnchor = state.anchorIndex.coerceIn(0, state.text.length)
+                                        val anchorRect = layout.getCursorRect(safeAnchor)
+                                        val anchorX = anchorRect.left.coerceIn(
+                                            anchorStrokePx / 2f,
+                                            size.width.coerceAtLeast(anchorStrokePx),
+                                        )
+                                        drawLine(
+                                            color = DuplicateAnchorColor,
+                                            start = Offset(anchorX, anchorRect.top + 1.dp.toPx()),
+                                            end = Offset(
+                                                anchorX,
+                                                (anchorRect.bottom - 1.dp.toPx()).coerceAtLeast(anchorRect.top + 5.dp.toPx()),
+                                            ),
+                                            strokeWidth = anchorStrokePx,
+                                        )
+                                    }
+                                    if (caretVisible) {
+                                        val strokePx = if (state.hasSelectionRange || safeFontSizeSp >= 18f) {
+                                            2.5.dp.toPx()
+                                        } else {
+                                            2.dp.toPx()
+                                        }
+                                        val caretX: Float
+                                        val caretTop: Float
+                                        val caretBottom: Float
+                                        if (layout != null) {
+                                            val safeIdx = state.caretIndex.coerceIn(0, state.text.length)
+                                            val rect = layout.getCursorRect(safeIdx)
+                                            caretX = rect.left.coerceIn(strokePx / 2f, size.width.coerceAtLeast(strokePx))
+                                            caretTop = rect.top + 1.dp.toPx()
+                                            caretBottom = (rect.bottom - 1.dp.toPx()).coerceAtLeast(caretTop + 4.dp.toPx())
+                                        } else {
+                                            caretX = strokePx / 2f
+                                            caretTop = 1.dp.toPx()
+                                            caretBottom = (safeFontSizeSp * 1.25f).dp.toPx().coerceAtLeast(caretTop + 6.dp.toPx())
+                                        }
+                                        drawLine(
+                                            color = DuplicateCaretColor,
+                                            start = Offset(caretX, caretTop),
+                                            end = Offset(caretX, caretBottom),
+                                            strokeWidth = strokePx,
+                                        )
+                                    }
+                                },
+                        )
+                    }
+
+                    // Compact left/right draggable selection handles (strictly hidden on sensitive input)
+                    val activeLayout = textLayoutResult
+                    if (
+                        state.hasSelectionRange &&
+                        !isSensitiveInput &&
+                        activeLayout != null &&
+                        viewportWidthPx > 0 &&
+                        viewportHeightPx > 0
+                    ) {
+                        val handleBoxPx = with(density) { 24.dp.toPx() }
+                        val handleHalfPx = handleBoxPx / 2f
+                        val edgeZonePx = with(density) { 18.dp.toPx() }
+                        val autoScrollStepPx = with(density) { 7.dp.toPx() }
+
+                        val startRect = activeLayout.getCursorRect(state.normalizedSelectionStart)
+                        val endRect = activeLayout.getCursorRect(state.normalizedSelectionEnd)
+
+                        val leftOriginX = (startRect.left + textPaddingHPx - handleHalfPx)
+                            .coerceIn(0f, (viewportWidthPx - handleBoxPx).coerceAtLeast(0f))
+                        val leftOriginY = (startRect.bottom + textPaddingVPx - verticalScrollState.value - 2f)
+                            .coerceIn(-handleBoxPx, viewportHeightPx.toFloat())
+
+                        val rightOriginX = (endRect.left + textPaddingHPx - handleHalfPx)
+                            .coerceIn(0f, (viewportWidthPx - handleBoxPx).coerceAtLeast(0f))
+                        val rightOriginY = (endRect.bottom + textPaddingVPx - verticalScrollState.value - 2f)
+                            .coerceIn(-handleBoxPx, viewportHeightPx.toFloat())
+
+                        val showLeftHandle = leftOriginY > -handleBoxPx && leftOriginY < viewportHeightPx
+                        val showRightHandle = rightOriginY > -handleBoxPx && rightOriginY < viewportHeightPx
+
+                        if (showLeftHandle) {
+                            SelectionDragHandle(
+                                isStartHandle = true,
+                                originXPx = leftOriginX,
+                                originYPx = leftOriginY,
+                                viewportHeightPx = viewportHeightPx,
+                                textPaddingHPx = textPaddingHPx,
+                                textPaddingVPx = textPaddingVPx,
+                                edgeZonePx = edgeZonePx,
+                                autoScrollStepPx = autoScrollStepPx,
+                                verticalScrollState = verticalScrollState,
+                                getLayout = { textLayoutResult },
+                                getState = { currentState },
+                                isSensitive = { currentIsSensitive },
+                                onDragActiveChanged = { isDraggingHandle = it },
+                                onUpdateSelection = { newStart, newEnd ->
+                                    currentOnSelectRange(newStart, newEnd)
+                                },
+                            )
                         }
-                        .verticalScroll(verticalScrollState)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.TopStart,
-                ) {
-                    Text(
-                        text = annotatedPreview,
-                        style = previewTextStyle,
-                        softWrap = true,
-                        maxLines = Int.MAX_VALUE,
-                        overflow = TextOverflow.Clip,
-                        onTextLayout = { textLayoutResult = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .drawWithContent {
-                                drawContent()
-                                val layout = textLayoutResult
-                                if (state.hasSelectionRange && layout != null) {
-                                    val anchorStrokePx = 1.5.dp.toPx()
-                                    val safeAnchor = state.anchorIndex.coerceIn(0, state.text.length)
-                                    val anchorRect = layout.getCursorRect(safeAnchor)
-                                    val anchorX = anchorRect.left.coerceIn(
-                                        anchorStrokePx / 2f,
-                                        size.width.coerceAtLeast(anchorStrokePx),
-                                    )
-                                    drawLine(
-                                        color = DuplicateAnchorColor,
-                                        start = Offset(anchorX, anchorRect.top + 1.dp.toPx()),
-                                        end = Offset(
-                                            anchorX,
-                                            (anchorRect.bottom - 1.dp.toPx()).coerceAtLeast(anchorRect.top + 5.dp.toPx()),
-                                        ),
-                                        strokeWidth = anchorStrokePx,
-                                    )
-                                }
-                                if (caretVisible) {
-                                    val strokePx = if (state.hasSelectionRange || safeFontSizeSp >= 18f) {
-                                        2.5.dp.toPx()
-                                    } else {
-                                        2.dp.toPx()
-                                    }
-                                    val caretX: Float
-                                    val caretTop: Float
-                                    val caretBottom: Float
-                                    if (layout != null) {
-                                        val safeIdx = state.caretIndex.coerceIn(0, state.text.length)
-                                        val rect = layout.getCursorRect(safeIdx)
-                                        caretX = rect.left.coerceIn(strokePx / 2f, size.width.coerceAtLeast(strokePx))
-                                        caretTop = rect.top + 1.dp.toPx()
-                                        caretBottom = (rect.bottom - 1.dp.toPx()).coerceAtLeast(caretTop + 4.dp.toPx())
-                                    } else {
-                                        caretX = strokePx / 2f
-                                        caretTop = 1.dp.toPx()
-                                        caretBottom = (safeFontSizeSp * 1.25f).dp.toPx().coerceAtLeast(caretTop + 6.dp.toPx())
-                                    }
-                                    drawLine(
-                                        color = DuplicateCaretColor,
-                                        start = Offset(caretX, caretTop),
-                                        end = Offset(caretX, caretBottom),
-                                        strokeWidth = strokePx,
-                                    )
-                                }
-                            },
-                    )
+                        if (showRightHandle) {
+                            SelectionDragHandle(
+                                isStartHandle = false,
+                                originXPx = rightOriginX,
+                                originYPx = rightOriginY,
+                                viewportHeightPx = viewportHeightPx,
+                                textPaddingHPx = textPaddingHPx,
+                                textPaddingVPx = textPaddingVPx,
+                                edgeZonePx = edgeZonePx,
+                                autoScrollStepPx = autoScrollStepPx,
+                                verticalScrollState = verticalScrollState,
+                                getLayout = { textLayoutResult },
+                                getState = { currentState },
+                                isSensitive = { currentIsSensitive },
+                                onDragActiveChanged = { isDraggingHandle = it },
+                                onUpdateSelection = { newStart, newEnd ->
+                                    currentOnSelectRange(newStart, newEnd)
+                                },
+                            )
+                        }
+                    }
                 }
 
                 if (slotPlan.rightActions.isNotEmpty()) {
@@ -944,6 +1134,148 @@ private fun CenterFieldDuplicateSlot(
 }
 
 @Composable
+private fun SelectionDragHandle(
+    isStartHandle: Boolean,
+    originXPx: Float,
+    originYPx: Float,
+    viewportHeightPx: Int,
+    textPaddingHPx: Float,
+    textPaddingVPx: Float,
+    edgeZonePx: Float,
+    autoScrollStepPx: Float,
+    verticalScrollState: androidx.compose.foundation.ScrollState,
+    getLayout: () -> TextLayoutResult?,
+    getState: () -> FieldDuplicateState,
+    isSensitive: () -> Boolean,
+    onDragActiveChanged: (Boolean) -> Unit,
+    onUpdateSelection: (Int, Int) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val currentOriginX by rememberUpdatedState(originXPx)
+    val currentOriginY by rememberUpdatedState(originYPx)
+    val currentViewportHeight by rememberUpdatedState(viewportHeightPx)
+    val currentOnDragActive by rememberUpdatedState(onDragActiveChanged)
+    val currentOnUpdateSelection by rememberUpdatedState(onUpdateSelection)
+    var dragging by remember(isStartHandle) { mutableStateOf(false) }
+
+    Box(
+        contentAlignment = Alignment.TopCenter,
+        modifier = Modifier
+            .offset { IntOffset(originXPx.roundToInt(), originYPx.roundToInt()) }
+            .size(24.dp)
+            .semantics { contentDescription = if (isStartHandle) "Selection start handle" else "Selection end handle" }
+            .pointerInput(isStartHandle) {
+                val handleLineOffsetPx = with(density) { 10.dp.toPx() }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    if (isSensitive()) return@awaitEachGesture
+                    down.consume()
+
+                    val initialState = getState()
+                    val fixedAnchor = if (isStartHandle) {
+                        initialState.normalizedSelectionEnd
+                    } else {
+                        initialState.normalizedSelectionStart
+                    }
+                    var fingerViewportX = currentOriginX + down.position.x
+                    var fingerViewportY = currentOriginY + down.position.y
+                    var lastEmittedStart = initialState.normalizedSelectionStart
+                    var lastEmittedEnd = initialState.normalizedSelectionEnd
+
+                    fun updateSelectionAtCurrentFinger() {
+                        if (isSensitive()) return
+                        val layout = getLayout() ?: return
+                        val curState = getState()
+                        if (curState.text.isEmpty()) return
+                        val textLocalX = (fingerViewportX - textPaddingHPx).coerceAtLeast(0f)
+                        val textLocalY = (fingerViewportY - textPaddingVPx + verticalScrollState.value - handleLineOffsetPx)
+                            .coerceAtLeast(0f)
+                        val rawOffset = layout.getOffsetForPosition(Offset(textLocalX, textLocalY))
+                        val aligned = FieldDuplicateSync.alignToUtf16Boundary(
+                            text = curState.text,
+                            offset = rawOffset,
+                            preferForward = !isStartHandle,
+                        )
+                        val newStart = minOf(fixedAnchor, aligned)
+                        val newEnd = maxOf(fixedAnchor, aligned)
+                        if (newStart != lastEmittedStart || newEnd != lastEmittedEnd) {
+                            lastEmittedStart = newStart
+                            lastEmittedEnd = newEnd
+                            currentOnUpdateSelection(newStart, newEnd)
+                        }
+                    }
+
+                    dragging = true
+                    currentOnDragActive(true)
+                    val autoScrollJob: Job = scope.launch {
+                        while (dragging) {
+                            val vh = currentViewportHeight
+                            if (vh > 0) {
+                                val deltaScroll = when {
+                                    fingerViewportY < edgeZonePx && verticalScrollState.value > 0 ->
+                                        -autoScrollStepPx.roundToInt()
+                                    fingerViewportY > vh - edgeZonePx && verticalScrollState.value < verticalScrollState.maxValue ->
+                                        autoScrollStepPx.roundToInt()
+                                    else -> 0
+                                }
+                                if (deltaScroll != 0) {
+                                    val nextScroll = (verticalScrollState.value + deltaScroll)
+                                        .coerceIn(0, verticalScrollState.maxValue)
+                                    if (nextScroll != verticalScrollState.value) {
+                                        verticalScrollState.scrollTo(nextScroll)
+                                        updateSelectionAtCurrentFinger()
+                                    }
+                                }
+                            }
+                            delay(16L)
+                        }
+                    }
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            fingerViewportX = currentOriginX + change.position.x
+                            fingerViewportY = currentOriginY + change.position.y
+                            updateSelectionAtCurrentFinger()
+                        }
+                    } finally {
+                        dragging = false
+                        autoScrollJob.cancel()
+                        currentOnDragActive(false)
+                    }
+                }
+            },
+    ) {
+        Canvas(modifier = Modifier.size(14.dp)) {
+            val knobColor = if (dragging) Color(0xFF8AB4F8) else DuplicateCaretColor
+            val cx = size.width / 2f
+            val r = 4.8.dp.toPx()
+            drawLine(
+                color = knobColor,
+                start = Offset(cx, 0f),
+                end = Offset(cx, 4.dp.toPx()),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = knobColor,
+                radius = r,
+                center = Offset(cx, 7.5.dp.toPx()),
+            )
+            drawCircle(
+                color = Color(0xFF171A1E),
+                radius = 1.6.dp.toPx(),
+                center = Offset(cx, 7.5.dp.toPx()),
+            )
+        }
+    }
+}
+
+@Composable
 private fun FieldDuplicateBar(
     layoutId: LayoutId,
     state: FieldDuplicateState,
@@ -953,6 +1285,7 @@ private fun FieldDuplicateBar(
     fontSizeSp: Float,
     touchFeel: TouchFeelConfig,
     onTapTextOffset: (Int) -> Unit,
+    onSelectRange: (Int, Int) -> Unit,
     onSelectAll: () -> Unit,
     onPasteClipboard: () -> Unit,
     onCopySelection: () -> Unit,
@@ -971,12 +1304,14 @@ private fun FieldDuplicateBar(
     )
     val context = LocalContext.current
     val density = LocalDensity.current
+    val gestureScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val currentState by rememberUpdatedState(state)
     val currentTouchFeel by rememberUpdatedState(touchFeel)
     val currentDirectEditEnabled by rememberUpdatedState(directDuplicateEditEnabled)
     val currentIsSensitive by rememberUpdatedState(isSensitiveInput)
     val currentOnTapTextOffset by rememberUpdatedState(onTapTextOffset)
+    val currentOnSelectRange by rememberUpdatedState(onSelectRange)
 
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var caretVisible by remember { mutableStateOf(true) }
@@ -1138,8 +1473,26 @@ private fun FieldDuplicateBar(
                     .background(Color(0xFF171A1E))
                     .pointerInput(Unit) {
                         val tapSlopPx = viewConfiguration.touchSlop
+                        val doubleTapTimeoutMs = viewConfiguration.doubleTapTimeoutMillis
+                        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+                        val doubleTapSlopPx = with(density) { 28.dp.toPx() }
                         val textPaddingHPx = with(density) { 6.dp.toPx() }
                         val textPaddingVPx = with(density) { 2.dp.toPx() }
+                        var lastTapTimeMs = 0L
+                        var lastTapPos = Offset.Zero
+                        var consecutiveTapCount = 0
+
+                        fun resolveAlignedOffset(pos: Offset): Int? {
+                            val layout = textLayoutResult ?: return null
+                            val textLocalX = (pos.x - textPaddingHPx + scrollState.value).coerceAtLeast(0f)
+                            val textLocalY = (pos.y - textPaddingVPx).coerceAtLeast(0f)
+                            val rawOffset = layout.getOffsetForPosition(Offset(textLocalX, textLocalY))
+                            return FieldDuplicateSync.alignToUtf16Boundary(
+                                text = currentState.text,
+                                offset = rawOffset,
+                                preferForward = false,
+                            )
+                        }
 
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -1147,41 +1500,79 @@ private fun FieldDuplicateBar(
                             var lastPosition = down.position
                             var movedBeyondTapSlop = false
                             var releasedCleanly = false
+                            var longPressFired = false
 
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Main)
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                lastPosition = change.position
-                                val totalDx = change.position.x - down.position.x
-                                val totalDy = change.position.y - down.position.y
-                                if (abs(totalDx) >= tapSlopPx || abs(totalDy) >= tapSlopPx) {
-                                    movedBeyondTapSlop = true
+                            val longPressJob: Job? = if (!currentIsSensitive && currentState.text.isNotEmpty()) {
+                                gestureScope.launch {
+                                    delay(longPressTimeoutMs)
+                                    if (!movedBeyondTapSlop && !currentIsSensitive) {
+                                        val aligned = resolveAlignedOffset(down.position)
+                                        if (aligned != null && currentState.text.isNotEmpty()) {
+                                            longPressFired = true
+                                            consecutiveTapCount = 0
+                                            val para = LocalEditBridge.paragraphRangeAt(currentState.text, aligned)
+                                            performKeyHaptic(context, tf)
+                                            currentOnSelectRange(para.start, para.end)
+                                        }
+                                    }
                                 }
-                                if (!change.pressed) {
-                                    releasedCleanly = true
-                                    break
-                                }
+                            } else {
+                                null
                             }
 
-                            if (
-                                releasedCleanly &&
-                                !movedBeyondTapSlop &&
-                                currentDirectEditEnabled &&
-                                !currentIsSensitive
-                            ) {
-                                val layout = textLayoutResult
-                                if (layout != null) {
-                                    val textLocalX = (lastPosition.x - textPaddingHPx + scrollState.value)
-                                        .coerceAtLeast(0f)
-                                    val textLocalY = (lastPosition.y - textPaddingVPx).coerceAtLeast(0f)
-                                    val rawOffset = layout.getOffsetForPosition(Offset(textLocalX, textLocalY))
-                                    val aligned = FieldDuplicateSync.alignToUtf16Boundary(
-                                        text = currentState.text,
-                                        offset = rawOffset,
-                                        preferForward = false,
-                                    )
-                                    performLightTapHaptic(context, tf)
-                                    currentOnTapTextOffset(aligned)
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    lastPosition = change.position
+                                    val totalDx = change.position.x - down.position.x
+                                    val totalDy = change.position.y - down.position.y
+                                    if (abs(totalDx) >= tapSlopPx || abs(totalDy) >= tapSlopPx) {
+                                        movedBeyondTapSlop = true
+                                        longPressJob?.cancel()
+                                    }
+                                    if (!change.pressed) {
+                                        releasedCleanly = true
+                                        break
+                                    }
+                                }
+                            } finally {
+                                longPressJob?.cancel()
+                            }
+
+                            if (!longPressFired && releasedCleanly && !movedBeyondTapSlop && !currentIsSensitive) {
+                                val aligned = resolveAlignedOffset(lastPosition)
+                                if (aligned != null) {
+                                    val now = SystemClock.uptimeMillis()
+                                    val dist = (lastPosition - lastTapPos).getDistance()
+                                    consecutiveTapCount = if (
+                                        now - lastTapTimeMs <= doubleTapTimeoutMs &&
+                                        dist <= doubleTapSlopPx
+                                    ) {
+                                        (consecutiveTapCount + 1).coerceAtMost(3)
+                                    } else {
+                                        1
+                                    }
+                                    lastTapTimeMs = now
+                                    lastTapPos = lastPosition
+
+                                    when {
+                                        consecutiveTapCount >= 3 && currentState.text.isNotEmpty() -> {
+                                            consecutiveTapCount = 0
+                                            val para = LocalEditBridge.paragraphRangeAt(currentState.text, aligned)
+                                            performKeyHaptic(context, tf)
+                                            currentOnSelectRange(para.start, para.end)
+                                        }
+                                        consecutiveTapCount == 2 && currentState.text.isNotEmpty() -> {
+                                            val word = LocalEditBridge.wordRangeAt(currentState.text, aligned)
+                                            performLightTapHaptic(context, tf)
+                                            currentOnSelectRange(word.start, word.end)
+                                        }
+                                        currentDirectEditEnabled || currentState.hasSelectionRange -> {
+                                            performLightTapHaptic(context, tf)
+                                            currentOnTapTextOffset(aligned)
+                                        }
+                                    }
                                 }
                             }
                         }

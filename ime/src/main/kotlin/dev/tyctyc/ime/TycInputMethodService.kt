@@ -184,6 +184,7 @@ class TycInputMethodService :
                     touchFeel = touchFeelConfig,
                     onKeyAction = ::handleSoftKeyAction,
                     onTapDuplicateOffset = ::handleTapInDuplicateSlot,
+                    onSelectRange = ::handleSelectRangeInDuplicateSlot,
                     onSelectAll = ::handleSelectAll,
                     onPasteClipboard = ::handlePasteClipboard,
                     onCopySelection = ::handleCopySelection,
@@ -591,7 +592,10 @@ class TycInputMethodService :
     }
 
     private fun handleTapInDuplicateSlot(localOffset: Int) {
-        if (!isDirectDuplicateEditActive()) return
+        val settings = ImeSettingsStore.settings.value
+        val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
+        if (sensitiveNow) return
+        if (!isDirectDuplicateEditActive() && !fieldDuplicateState.hasSelectionRange) return
         val mutation = localEditBridge.applyLocalTapSelection(
             localOffset = localOffset,
             isSensitive = false,
@@ -613,6 +617,51 @@ class TycInputMethodService :
                     trackedSelEnd = targetOffset
                     scrubEchoGuard.onTargetDispatched(
                         targetOffset = targetOffset,
+                        nowMs = SystemClock.uptimeMillis(),
+                        revision = mutation.revision,
+                    )
+                } else {
+                    scrubEchoGuard.onFallbackDispatched(
+                        nowMs = SystemClock.uptimeMillis(),
+                        revision = mutation.revision,
+                    )
+                }
+            } finally {
+                scrubEchoGuard.onBatchCompleted()
+            }
+        }
+    }
+
+    private fun handleSelectRangeInDuplicateSlot(localStart: Int, localEnd: Int) {
+        val settings = ImeSettingsStore.settings.value
+        val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
+        if (sensitiveNow || !isLandscape || !settings.landscapeSplitEnabled || !settings.fieldDuplicateEnabled) {
+            return
+        }
+        val mutation = localEditBridge.applyLocalSelectionRange(
+            start = localStart,
+            end = localEnd,
+            isSensitive = false,
+        ) ?: return
+        val setSelOp = mutation.operation as? LocalEditOp.SetSelection ?: return
+        fieldDuplicateState = mutation.state
+
+        val docStart = setSelOp.documentStart
+        val docEnd = setSelOp.documentEnd
+        scrubEchoGuard.onBatchEnqueued()
+        inputConnectionQueue.enqueue { ic ->
+            try {
+                if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
+                if (!revisionCoordinator.canApply(mutation.fieldGeneration, mutation.revision)) return@enqueue
+
+                ic.finishComposingText()
+                val rawIc = currentInputConnection
+                if (rawIc != null && rawIc.setSelection(docStart, docEnd)) {
+                    trackedSelStart = docStart
+                    trackedSelEnd = docEnd
+                    scrubEchoGuard.onSelectionDispatched(
+                        selStart = docStart,
+                        selEnd = docEnd,
                         nowMs = SystemClock.uptimeMillis(),
                         revision = mutation.revision,
                     )

@@ -546,4 +546,117 @@ class LocalEditBridgeTest {
         assertEquals("", bridge.text)
         assertTrue(bridge.isSensitiveDisabled)
     }
+
+    @Test
+    fun `applyLocalSelectionRange aligns UTF-16 boundaries maps windowOrigin and advances LOCAL_EDIT revision`() {
+        val coordinator = DuplicateRevisionCoordinator()
+        val bridge = LocalEditBridge(coordinator)
+        val gen = bridge.fieldGeneration
+        val seedRev = coordinator.nextRevision(DuplicateSyncSource.PREVIEW_REFRESH)
+
+        // "АБ" (0..2), "🚀" (2..4), "ВГ" (4..6), "🧪" (6..8), "ДЕ" (8..10)
+        bridge.reconcileRemoteSnapshot(
+            remoteState = FieldDuplicateState(
+                text = "АБ🚀ВГ🧪ДЕ",
+                selectionStart = 0,
+                selectionEnd = 0,
+                windowOrigin = 80,
+            ),
+            candidateGeneration = gen,
+            candidateRevision = seedRev,
+            source = DuplicateSyncSource.PREVIEW_REFRESH,
+        )
+
+        // Mid-surrogate bounds (3..7) snap safely to full UTF-16 code points (2..8) -> "🚀ВГ🧪"
+        val forward = bridge.applyLocalSelectionRange(start = 3, end = 7, isSensitive = false)
+        assertNotNull(forward)
+        forward!!
+        assertEquals(2, forward.state.selectionStart)
+        assertEquals(8, forward.state.selectionEnd)
+        assertEquals("🚀ВГ🧪", forward.state.selectedText)
+        assertEquals(DuplicateSyncSource.LOCAL_EDIT, forward.state.syncSource)
+        assertEquals(seedRev + 1L, forward.revision)
+        assertEquals(gen, forward.fieldGeneration)
+        assertEquals(LocalEditOp.SetSelection(82, 88), forward.operation)
+        assertEquals(82, forward.documentSelStart)
+        assertEquals(88, forward.documentSelEnd)
+
+        // Backward range (7..3) preserves direction while snapping safely to (8..2)
+        val backward = bridge.applyLocalSelectionRange(start = 7, end = 3, isSensitive = false)
+        assertNotNull(backward)
+        backward!!
+        assertEquals(8, backward.state.selectionStart)
+        assertEquals(2, backward.state.selectionEnd)
+        assertEquals("🚀ВГ🧪", backward.state.selectedText)
+        assertEquals(LocalEditOp.SetSelection(88, 82), backward.operation)
+        assertEquals(seedRev + 2L, backward.revision)
+
+        // External onUpdateSelection with non-collapsed range updates highlight without resetting fieldGeneration
+        val remoteRev = coordinator.nextRevision(DuplicateSyncSource.SELECTION_ECHO)
+        val externalUpdate = bridge.reconcileRemoteSnapshot(
+            remoteState = FieldDuplicateState(
+                text = "АБ🚀ВГ🧪ДЕ",
+                selectionStart = 0,
+                selectionEnd = 4,
+                windowOrigin = 80,
+            ),
+            candidateGeneration = gen,
+            candidateRevision = remoteRev,
+            source = DuplicateSyncSource.SELECTION_ECHO,
+        )
+        assertTrue(externalUpdate.accepted)
+        assertEquals(gen, bridge.fieldGeneration)
+        assertEquals("АБ🚀", bridge.state.selectedText)
+        assertEquals(80, bridge.windowOrigin)
+
+        // Sensitive mode strictly blocks applyLocalSelectionRange and clears local buffer
+        assertNull(bridge.applyLocalSelectionRange(start = 0, end = 4, isSensitive = true))
+        assertEquals("", bridge.text)
+        assertFalse(bridge.state.hasSelectionRange)
+        assertTrue(bridge.isSensitiveDisabled)
+    }
+
+    @Test
+    fun `wordRangeAt handles Cyrillic Nordic Latin words and UTF-16 surrogate pairs safely`() {
+        assertEquals(SelectionRange(0, 0), LocalEditBridge.wordRangeAt("", 0))
+
+        val sample = "Привет, Åäö! 🚀🧪 world_42"
+        // "Привет" = 0..6
+        assertEquals(SelectionRange(0, 6), LocalEditBridge.wordRangeAt(sample, 2))
+        // Tapping right at trailing edge of "Привет" (offset 6 on ',') selects "Привет"
+        assertEquals(SelectionRange(0, 6), LocalEditBridge.wordRangeAt(sample, 6))
+        // "Åäö" = 8..11
+        assertEquals(SelectionRange(8, 11), LocalEditBridge.wordRangeAt(sample, 9))
+        // "🚀" = 13..15 — both leading (13) and mid-surrogate (14) select full surrogate pair [13, 15)
+        assertEquals(SelectionRange(13, 15), LocalEditBridge.wordRangeAt(sample, 13))
+        assertEquals(SelectionRange(13, 15), LocalEditBridge.wordRangeAt(sample, 14))
+        // "🧪" = 15..17 — mid-surrogate (16) selects full [15, 17)
+        assertEquals(SelectionRange(15, 17), LocalEditBridge.wordRangeAt(sample, 16))
+        // "world_42" = 18..26 — tapping at very end of string selects "world_42"
+        assertEquals(SelectionRange(18, 26), LocalEditBridge.wordRangeAt(sample, sample.length))
+    }
+
+    @Test
+    fun `paragraphRangeAt handles normalized and raw line breaks and UTF-16 surrogates safely`() {
+        assertEquals(SelectionRange(0, 0), LocalEditBridge.paragraphRangeAt("", 0))
+
+        val normalized = "Первая строка↵Вторая 🚀 строка↵Третья"
+        // Line 1: 0..13
+        assertEquals(SelectionRange(0, 13), LocalEditBridge.paragraphRangeAt(normalized, 0))
+        assertEquals(SelectionRange(0, 13), LocalEditBridge.paragraphRangeAt(normalized, 13))
+        // Line 2: 14..30 ("Вторая 🚀 строка"), including mid-surrogate of 🚀 (offset 22)
+        val line2Start = normalized.indexOf("Вторая")
+        val line2End = normalized.indexOf("↵Третья")
+        val rocketMid = normalized.indexOf("🚀") + 1
+        assertEquals(SelectionRange(line2Start, line2End), LocalEditBridge.paragraphRangeAt(normalized, rocketMid))
+        // Line 3: "Третья"
+        val line3Start = normalized.indexOf("Третья")
+        assertEquals(SelectionRange(line3Start, normalized.length), LocalEditBridge.paragraphRangeAt(normalized, normalized.length))
+
+        // Raw CRLF and empty middle line
+        val raw = "One\r\n\r\nThree"
+        assertEquals(SelectionRange(0, 3), LocalEditBridge.paragraphRangeAt(raw, 4)) // '\n' of first \r\n snaps to line 1
+        assertEquals(SelectionRange(5, 5), LocalEditBridge.paragraphRangeAt(raw, 5)) // empty middle line
+        assertEquals(SelectionRange(7, 12), LocalEditBridge.paragraphRangeAt(raw, 9)) // "Three"
+    }
 }

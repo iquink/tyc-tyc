@@ -636,7 +636,7 @@ fun SandboxScreen(
                         duplicateVisibleCharsLimit = settings.duplicateVisibleCharsLimit,
                         touchFeel = TouchFeelConfig.DEFAULT,
                         onTapDuplicateOffset = { localOffset ->
-                            if (!sensitiveNow && settings.enableDirectDuplicateEdit) {
+                            if (!sensitiveNow && (settings.enableDirectDuplicateEdit || normalField.selection.start != normalField.selection.end)) {
                                 val docOffset = if (simDuplicateState.windowOrigin >= 0) {
                                     simDuplicateState.windowOrigin + localOffset
                                 } else {
@@ -648,6 +648,25 @@ fun SandboxScreen(
                                     preferForward = false,
                                 )
                                 normalField = normalField.copy(selection = TextRange(aligned))
+                                markSimSync(DuplicateSyncSource.LOCAL_EDIT)
+                            }
+                        },
+                        onSelectRange = { localStart, localEnd ->
+                            if (!sensitiveNow) {
+                                val origin = if (simDuplicateState.windowOrigin >= 0) simDuplicateState.windowOrigin else 0
+                                val rawStart = (origin + localStart).coerceIn(0, normalField.text.length)
+                                val rawEnd = (origin + localEnd).coerceIn(0, normalField.text.length)
+                                val alignedStart = FieldDuplicateSync.alignToUtf16Boundary(
+                                    text = normalField.text,
+                                    offset = rawStart,
+                                    preferForward = rawStart > rawEnd,
+                                )
+                                val alignedEnd = FieldDuplicateSync.alignToUtf16Boundary(
+                                    text = normalField.text,
+                                    offset = rawEnd,
+                                    preferForward = rawEnd >= rawStart,
+                                )
+                                normalField = normalField.copy(selection = TextRange(alignedStart, alignedEnd))
                                 markSimSync(DuplicateSyncSource.LOCAL_EDIT)
                             }
                         },

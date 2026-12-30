@@ -322,6 +322,63 @@ class LocalEditBridge(
     }
 
     /**
+     * Applies an interactive selection range (`start..end`, directed or collapsed) in local buffer
+     * coordinates with UTF-16 boundary alignment, monotonic [DuplicateSyncSource.LOCAL_EDIT]
+     * revision, and emits [LocalEditOp.SetSelection] mapped into document coordinates.
+     *
+     * Returns `null` and clears the buffer when [isSensitive] is true.
+     */
+    fun applyLocalSelectionRange(
+        start: Int,
+        end: Int,
+        isSensitive: Boolean = false,
+    ): LocalEditMutation? {
+        if (isSensitive) {
+            reset(isSensitive = true)
+            return null
+        }
+        isSensitiveDisabled = false
+
+        val currentText = state.text
+        val alignedStart = FieldDuplicateSync.alignToUtf16Boundary(
+            text = currentText,
+            offset = start,
+            preferForward = start > end,
+        )
+        val alignedEnd = FieldDuplicateSync.alignToUtf16Boundary(
+            text = currentText,
+            offset = end,
+            preferForward = end >= start,
+        )
+
+        val nextRev = coordinator.nextRevision(DuplicateSyncSource.LOCAL_EDIT)
+        val nextState = state.copy(
+            selectionStart = alignedStart,
+            selectionEnd = alignedEnd,
+            hasComposing = false,
+            composingStart = -1,
+            composingEnd = -1,
+            revision = nextRev,
+            syncSource = DuplicateSyncSource.LOCAL_EDIT,
+        )
+        state = nextState
+
+        val docStart = if (nextState.windowOrigin >= 0) nextState.windowOrigin + alignedStart else alignedStart
+        val docEnd = if (nextState.windowOrigin >= 0) nextState.windowOrigin + alignedEnd else alignedEnd
+        return LocalEditMutation(
+            state = nextState,
+            operation = LocalEditOp.SetSelection(
+                documentStart = docStart,
+                documentEnd = docEnd,
+            ),
+            fieldGeneration = coordinator.fieldGeneration,
+            revision = nextRev,
+            documentSelStart = docStart,
+            documentSelEnd = docEnd,
+        )
+    }
+
+    /**
      * Selects the entire local buffer (`0..text.length`) and emits [LocalEditOp.SelectAll].
      * Returns `null` when [isSensitive] is true (clearing the buffer) or when text is empty.
      */
@@ -538,4 +595,123 @@ class LocalEditBridge(
 
     private fun toDocumentOffset(windowOrigin: Int, localOffset: Int): Int =
         if (windowOrigin >= 0) windowOrigin + localOffset else -1
+
+    companion object {
+
+        private enum class TokenCategory {
+            WORD,
+            WHITESPACE,
+            LINE_BREAK,
+            SYMBOL,
+        }
+
+        private fun isLineBreakCodePoint(cp: Int): Boolean =
+            cp == '\n'.code ||
+                cp == '\r'.code ||
+                cp == '↵'.code ||
+                cp == 0x0085 ||
+                cp == 0x000B ||
+                cp == 0x000C ||
+                cp == 0x2028 ||
+                cp == 0x2029
+
+        private fun classifyCodePoint(cp: Int): TokenCategory = when {
+            isLineBreakCodePoint(cp) -> TokenCategory.LINE_BREAK
+            Character.isLetterOrDigit(cp) || cp == '_'.code -> TokenCategory.WORD
+            Character.isWhitespace(cp) -> TokenCategory.WHITESPACE
+            else -> TokenCategory.SYMBOL
+        }
+
+        /**
+         * Returns the UTF-16-aligned word (or symbol/surrogate token) range around [offset]
+         * without ever splitting a UTF-16 surrogate pair.
+         */
+        fun wordRangeAt(text: CharSequence, offset: Int): SelectionRange {
+            val len = text.length
+            if (len == 0) return SelectionRange(0, 0)
+
+            var pos = FieldDuplicateSync.alignToUtf16Boundary(text, offset, preferForward = false)
+
+            // Determine the probe code point. Prefer a WORD code point immediately before caret
+            // when tapping right at the end of a word (or at end of text).
+            if (pos >= len) {
+                val prevCp = Character.codePointBefore(text, len)
+                pos = (len - Character.charCount(prevCp)).coerceAtLeast(0)
+            } else {
+                val atCat = classifyCodePoint(Character.codePointAt(text, pos))
+                if (atCat != TokenCategory.WORD && pos > 0) {
+                    val prevCp = Character.codePointBefore(text, pos)
+                    if (classifyCodePoint(prevCp) == TokenCategory.WORD) {
+                        pos -= Character.charCount(prevCp)
+                    }
+                }
+            }
+
+            val probeCp = Character.codePointAt(text, pos)
+            val probeCat = classifyCodePoint(probeCp)
+            if (probeCat == TokenCategory.LINE_BREAK) {
+                return SelectionRange(pos, pos)
+            }
+
+            var start = pos
+            var end = (pos + Character.charCount(probeCp)).coerceAtMost(len)
+
+            if (probeCat == TokenCategory.SYMBOL && Character.isSupplementaryCodePoint(probeCp)) {
+                // Select a single supplementary symbol/emoji code point cleanly without merging neighbors.
+                return SelectionRange(start, end)
+            }
+
+            while (start > 0) {
+                val prevCp = Character.codePointBefore(text, start)
+                val prevCat = classifyCodePoint(prevCp)
+                if (prevCat != probeCat) break
+                if (probeCat == TokenCategory.SYMBOL && Character.isSupplementaryCodePoint(prevCp)) break
+                start -= Character.charCount(prevCp)
+            }
+
+            while (end < len) {
+                val nextCp = Character.codePointAt(text, end)
+                val nextCat = classifyCodePoint(nextCp)
+                if (nextCat != probeCat) break
+                if (probeCat == TokenCategory.SYMBOL && Character.isSupplementaryCodePoint(nextCp)) break
+                end += Character.charCount(nextCp)
+            }
+
+            return SelectionRange(start, end)
+        }
+
+        /**
+         * Returns the UTF-16-aligned paragraph / line range containing [offset], recognizing both
+         * raw line breaks (`\n`, `\r\n`, `\r`, Unicode separators) and normalized `↵` markers.
+         */
+        fun paragraphRangeAt(text: CharSequence, offset: Int): SelectionRange {
+            val len = text.length
+            if (len == 0) return SelectionRange(0, 0)
+
+            var pos = FieldDuplicateSync.alignToUtf16Boundary(text, offset, preferForward = false)
+
+            // If offset lands on '\n' of a '\r\n' pair, step back to '\r' so line boundaries align cleanly.
+            if (pos in 1 until len && text[pos] == '\n' && text[pos - 1] == '\r') {
+                pos -= 1
+            }
+
+            var start = pos
+            while (start > 0) {
+                val prevCp = Character.codePointBefore(text, start)
+                if (isLineBreakCodePoint(prevCp)) break
+                start -= Character.charCount(prevCp)
+            }
+
+            var end = pos
+            while (end < len) {
+                val nextCp = Character.codePointAt(text, end)
+                if (isLineBreakCodePoint(nextCp)) break
+                end += Character.charCount(nextCp)
+            }
+
+            val alignedStart = FieldDuplicateSync.alignToUtf16Boundary(text, start, preferForward = false)
+            val alignedEnd = FieldDuplicateSync.alignToUtf16Boundary(text, end, preferForward = true)
+            return SelectionRange(alignedStart, alignedEnd)
+        }
+    }
 }
