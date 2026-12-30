@@ -1,6 +1,7 @@
 package dev.tyctyc.ime
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
@@ -86,8 +87,7 @@ class TycInputMethodService :
     private var shifted by mutableStateOf(false)
     private var symbolsActive by mutableStateOf(false)
     private var isSensitiveInput by mutableStateOf(false)
-    private var selectionModeActive by mutableStateOf(false)
-    private var selectionAnchor: Int? = null
+    private var hasClipboardText by mutableStateOf(false)
     private var fieldDuplicateState by mutableStateOf(FieldDuplicateState.EMPTY)
     private var trackedSelStart: Int = -1
     private var trackedSelEnd: Int = -1
@@ -100,6 +100,9 @@ class TycInputMethodService :
     private var inputComposeView: ComposeView? = null
     private var lastLoadedProfileJson: String? = null
     private var latestInsetsBounds: KeyboardInsetsBounds = KeyboardInsetsBounds()
+    private val clipboardChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        refreshClipboardAvailability()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -117,6 +120,8 @@ class TycInputMethodService :
         )
         isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         refreshPortraitBottomNavInset()
+        registerClipboardListener()
+        refreshClipboardAvailability()
 
         // BUG-01 fix: observe autoHideOnHardwareKeyboard at service level so toggling it
         // immediately calls updateInputViewShown() even while the soft keyboard is hidden.
@@ -169,8 +174,8 @@ class TycInputMethodService :
                     isSensitiveInput = sensitiveNow,
                     fieldPreviewText = if (sensitiveNow) "" else fieldDuplicateState.text,
                     fieldDuplicateState = if (sensitiveNow) FieldDuplicateState.EMPTY else fieldDuplicateState,
-                    selectionModeActive = !sensitiveNow && selectionModeActive,
                     directDuplicateEditEnabled = !sensitiveNow && settings.enableDirectDuplicateEdit,
+                    hasClipboardText = !sensitiveNow && hasClipboardText,
                     splitLayoutConfig = settings.splitLayoutConfig,
                     duplicateFontSizeSp = settings.duplicateFontSizeSp,
                     duplicateTextMode = settings.duplicateTextMode,
@@ -178,15 +183,12 @@ class TycInputMethodService :
                     bottomNavInsetPx = portraitBottomNavInsetPx,
                     touchFeel = touchFeelConfig,
                     onKeyAction = ::handleSoftKeyAction,
-                    onMoveCursorLeft = { handleDuplicateNavigationSteps(-1) },
-                    onMoveCursorRight = { handleDuplicateNavigationSteps(1) },
-                    onScrubCursorSteps = ::handleDuplicateNavigationSteps,
-                    onScrubStateChanged = ::handleScrubStateChanged,
                     onTapDuplicateOffset = ::handleTapInDuplicateSlot,
-                    onToggleSelectionMode = ::toggleSelectionMode,
+                    onSelectAll = ::handleSelectAll,
+                    onPasteClipboard = ::handlePasteClipboard,
                     onCopySelection = ::handleCopySelection,
                     onCutSelection = ::handleCutSelection,
-                    onDeleteSelection = ::handleDeleteSelection,
+                    onClearAll = ::handleClearAll,
                     onInsetsBoundsChanged = { bounds ->
                         latestInsetsBounds = bounds
                         refreshPortraitBottomNavInset()
@@ -239,6 +241,7 @@ class TycInputMethodService :
         // Reset echo guard and advance field generation on field view start.
         resetDuplicateSyncState()
         updateSensitivity(editorInfo)
+        refreshClipboardAvailability()
         refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
     }
 
@@ -285,32 +288,8 @@ class TycInputMethodService :
         if (scrubEchoGuard.shouldIgnoreEcho(newSelStart, newSelEnd, SystemClock.uptimeMillis())) {
             return
         }
-        // Preserve directed anchor/activeEnd if host editor normalized a backward or forward selection.
-        val anchor = selectionAnchor
-        if (selectionModeActive && anchor != null) {
-            val minSel = minOf(newSelStart, newSelEnd)
-            val maxSel = maxOf(newSelStart, newSelEnd)
-            when {
-                anchor == maxSel && minSel < maxSel -> {
-                    trackedSelStart = maxSel
-                    trackedSelEnd = minSel
-                }
-                anchor == minSel && minSel < maxSel -> {
-                    trackedSelStart = minSel
-                    trackedSelEnd = maxSel
-                }
-                else -> {
-                    trackedSelStart = newSelStart
-                    trackedSelEnd = newSelEnd
-                }
-            }
-        } else {
-            if (newSelStart == newSelEnd) {
-                selectionAnchor = null
-            }
-            trackedSelStart = newSelStart
-            trackedSelEnd = newSelEnd
-        }
+        trackedSelStart = newSelStart
+        trackedSelEnd = newSelEnd
         trackedCandidatesStart = candidatesStart
         trackedCandidatesEnd = candidatesEnd
         refreshFieldPreviewBestEffort(source = DuplicateSyncSource.SELECTION_ECHO)
@@ -368,6 +347,7 @@ class TycInputMethodService :
     }
 
     override fun onDestroy() {
+        unregisterClipboardListener()
         serviceScope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         viewModelStore.clear()
@@ -377,7 +357,6 @@ class TycInputMethodService :
     private fun handleSoftKeyAction(action: KeyAction) {
         when (action) {
             is KeyAction.Character -> {
-                clearSelectionMode()
                 val out = action.output(shifted)
                 val appliedLocally = applyLocalCommitIfEnabled(out)
                 inputConnectionQueue.commitText(out)
@@ -394,7 +373,6 @@ class TycInputMethodService :
             }
 
             KeyAction.Backspace -> {
-                clearSelectionMode()
                 val appliedLocally = applyLocalDeleteIfEnabled()
                 inputConnectionQueue.deleteBackward()
                 if (!appliedLocally) {
@@ -403,7 +381,6 @@ class TycInputMethodService :
             }
 
             KeyAction.Enter -> {
-                clearSelectionMode()
                 val isMultiLine = ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
                 val appliedLocally = if (isMultiLine) applyLocalCommitIfEnabled("\n") else false
                 inputConnectionQueue.performEnter(currentInputEditorInfo)
@@ -413,7 +390,6 @@ class TycInputMethodService :
             }
 
             KeyAction.Space -> {
-                clearSelectionMode()
                 val appliedLocally = applyLocalCommitIfEnabled(" ")
                 inputConnectionQueue.commitText(" ")
                 if (!appliedLocally) {
@@ -422,7 +398,6 @@ class TycInputMethodService :
             }
 
             KeyAction.SwitchLayout -> {
-                clearSelectionMode()
                 val next = ImeSettingsStore.settings.value.activeLayout.next()
                 switchActiveLayout(next)
             }
@@ -472,7 +447,6 @@ class TycInputMethodService :
 
         return when (result) {
             is KeyMapResult.CommitText -> {
-                clearSelectionMode()
                 val appliedLocally = if (!sensitiveNow) applyLocalCommitIfEnabled(result.text) else false
                 inputConnectionQueue.commitText(result.text)
                 if (!appliedLocally) {
@@ -565,7 +539,9 @@ class TycInputMethodService :
 
     private fun resetDuplicateSyncState() {
         val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
-        clearSelectionMode()
+        if (sensitiveNow) {
+            hasClipboardText = false
+        }
         scrubEchoGuard.resetForFieldChange()
         fieldDuplicateState = localEditBridge.reset(isSensitive = sensitiveNow)
     }
@@ -616,7 +592,6 @@ class TycInputMethodService :
 
     private fun handleTapInDuplicateSlot(localOffset: Int) {
         if (!isDirectDuplicateEditActive()) return
-        clearSelectionMode()
         val mutation = localEditBridge.applyLocalTapSelection(
             localOffset = localOffset,
             isSensitive = false,
@@ -653,23 +628,65 @@ class TycInputMethodService :
         }
     }
 
-    private fun clearSelectionMode() {
-        selectionModeActive = false
-        selectionAnchor = null
+    private fun handleSelectAll() {
+        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
+        if (sensitiveNow) return
+        val stateSnapshot = fieldDuplicateState
+
+        SelectionActionHelper.performSelectAll(
+            state = stateSnapshot,
+            isSensitive = false,
+            selectAll = {
+                if (isDirectDuplicateEditActive()) {
+                    localEditBridge.applyLocalSelectAll(isSensitive = false)?.let { mutation ->
+                        fieldDuplicateState = mutation.state
+                    }
+                }
+                scrubEchoGuard.onBatchEnqueued()
+                inputConnectionQueue.enqueue { ic ->
+                    try {
+                        if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
+                        ic.finishComposingText()
+                        val rawIc = currentInputConnection
+                        val selectedByAction = rawIc?.performContextMenuAction(android.R.id.selectAll) == true
+                        if (!selectedByAction && rawIc != null) {
+                            val req = ExtractedTextRequest().apply {
+                                hintMaxChars = FieldDuplicateSync.FULL_TEXT_MAX_CHARS
+                                hintMaxLines = 500
+                            }
+                            val fullLen = rawIc.getExtractedText(req, 0)?.text?.length
+                                ?: stateSnapshot.text.length
+                            if (fullLen > 0) {
+                                rawIc.setSelection(0, fullLen)
+                                trackedSelStart = 0
+                                trackedSelEnd = fullLen
+                            }
+                        }
+                        scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis())
+                    } finally {
+                        scrubEchoGuard.onBatchCompleted()
+                    }
+                }
+                refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
+            },
+        )
     }
 
-    private fun toggleSelectionMode() {
+    private fun handlePasteClipboard() {
         val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
-        if (sensitiveNow) {
-            clearSelectionMode()
-            return
-        }
-        if (selectionModeActive) {
-            clearSelectionMode()
-        } else {
-            selectionModeActive = true
-            selectionAnchor = if (trackedSelStart >= 0) trackedSelStart else null
-        }
+        if (sensitiveNow) return
+
+        SelectionActionHelper.performPaste(
+            isSensitive = false,
+            readClipboardText = ::readClipboardPlainText,
+            commitText = { pastedText ->
+                val appliedLocally = applyLocalCommitIfEnabled(pastedText)
+                inputConnectionQueue.commitText(pastedText)
+                if (!appliedLocally) {
+                    refreshFieldPreviewBestEffort()
+                }
+            },
+        )
     }
 
     private fun handleCopySelection() {
@@ -679,12 +696,15 @@ class TycInputMethodService :
 
         inputConnectionQueue.enqueue { ic ->
             if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
-            SelectionActionHelper.performCopy(
+            val copied = SelectionActionHelper.performCopy(
                 state = stateSnapshot,
                 isSensitive = false,
                 readFallbackSelected = { ic.getSelectedText(0) },
                 writeToClipboard = ::writeClipboardPlainText,
             )
+            if (copied) {
+                refreshClipboardAvailability()
+            }
         }
     }
 
@@ -702,10 +722,17 @@ class TycInputMethodService :
                     isSensitive = false,
                     readFallbackSelected = { ic.getSelectedText(0) },
                     writeToClipboard = ::writeClipboardPlainText,
-                    deleteSelection = { deleteSelectedRangeInternal(ic) },
+                    deleteSelection = {
+                        if (isDirectDuplicateEditActive()) {
+                            localEditBridge.applyLocalDelete(isSensitive = false)?.let { mutation ->
+                                fieldDuplicateState = mutation.state
+                            }
+                        }
+                        deleteSelectedRangeInternal(ic)
+                    },
                 )
                 if (cutSucceeded) {
-                    clearSelectionMode()
+                    refreshClipboardAvailability()
                 }
             } finally {
                 scrubEchoGuard.onBatchCompleted()
@@ -714,30 +741,74 @@ class TycInputMethodService :
         refreshFieldPreviewBestEffort()
     }
 
-    private fun handleDeleteSelection() {
+    private fun handleClearAll() {
         val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
         if (sensitiveNow) return
         val stateSnapshot = fieldDuplicateState
-        val hasTrackedRange = trackedSelStart >= 0 && trackedSelEnd >= 0 && trackedSelStart != trackedSelEnd
 
-        scrubEchoGuard.onBatchEnqueued()
-        inputConnectionQueue.enqueue { ic ->
-            try {
-                if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
-                val deleted = SelectionActionHelper.performDelete(
-                    state = stateSnapshot,
-                    hasTrackedSelectionRange = hasTrackedRange,
-                    isSensitive = false,
-                    deleteSelection = { deleteSelectedRangeInternal(ic) },
-                )
-                if (deleted) {
-                    clearSelectionMode()
+        SelectionActionHelper.performClear(
+            state = stateSnapshot,
+            isSensitive = false,
+            confirmed = true,
+            clearAll = {
+                val appliedLocally = if (isDirectDuplicateEditActive()) {
+                    localEditBridge.applyLocalClear(confirmed = true, isSensitive = false)?.let { mutation ->
+                        fieldDuplicateState = mutation.state
+                        trackedSelStart = 0
+                        trackedSelEnd = 0
+                        scrubEchoGuard.onTargetDispatched(
+                            targetOffset = 0,
+                            nowMs = SystemClock.uptimeMillis(),
+                            revision = mutation.revision,
+                        )
+                        true
+                    } ?: false
+                } else {
+                    false
                 }
-            } finally {
-                scrubEchoGuard.onBatchCompleted()
-            }
-        }
-        refreshFieldPreviewBestEffort()
+
+                scrubEchoGuard.onBatchEnqueued()
+                inputConnectionQueue.enqueue { ic ->
+                    try {
+                        if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
+                        ic.beginBatchEdit()
+                        try {
+                            ic.finishComposingText()
+                            val rawIc = currentInputConnection
+                            val selectedAll = rawIc?.performContextMenuAction(android.R.id.selectAll) == true
+                            if (selectedAll) {
+                                ic.commitText("", 1)
+                            } else {
+                                val req = ExtractedTextRequest().apply {
+                                    hintMaxChars = FieldDuplicateSync.FULL_TEXT_MAX_CHARS
+                                    hintMaxLines = 500
+                                }
+                                val extractedLen = rawIc?.getExtractedText(req, 0)?.text?.length
+                                if (rawIc != null && extractedLen != null && extractedLen > 0 && rawIc.setSelection(0, extractedLen)) {
+                                    ic.commitText("", 1)
+                                } else {
+                                    val beforeLen = ic.getTextBeforeCursor(FieldDuplicateSync.FULL_TEXT_MAX_CHARS, 0)?.length ?: 0
+                                    val afterLen = ic.getTextAfterCursor(FieldDuplicateSync.FULL_TEXT_MAX_CHARS, 0)?.length ?: 0
+                                    if (beforeLen > 0 || afterLen > 0) {
+                                        ic.deleteSurroundingText(beforeLen, afterLen)
+                                    }
+                                }
+                            }
+                            trackedSelStart = 0
+                            trackedSelEnd = 0
+                            scrubEchoGuard.onTargetDispatched(0, SystemClock.uptimeMillis())
+                        } finally {
+                            ic.endBatchEdit()
+                        }
+                    } finally {
+                        scrubEchoGuard.onBatchCompleted()
+                    }
+                }
+                if (!appliedLocally) {
+                    refreshFieldPreviewBestEffort()
+                }
+            },
+        )
     }
 
     private fun deleteSelectedRangeInternal(ic: InputConnectionPort) {
@@ -764,6 +835,61 @@ class TycInputMethodService :
         }
     }
 
+    private fun registerClipboardListener() {
+        try {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            clipboard.addPrimaryClipChangedListener(clipboardChangedListener)
+        } catch (_: Throwable) {
+            // Ignore restricted clipboard access.
+        }
+    }
+
+    private fun unregisterClipboardListener() {
+        try {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            clipboard.removePrimaryClipChangedListener(clipboardChangedListener)
+        } catch (_: Throwable) {
+            // Ignore cleanup failures.
+        }
+    }
+
+    /**
+     * Checks clipboard metadata (`hasPrimaryClip` / MIME type) without reading clipboard content.
+     * Strictly forced to `false` when sensitive input (password / FLAG_SECURE) is active.
+     */
+    private fun refreshClipboardAvailability() {
+        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
+        if (sensitiveNow) {
+            hasClipboardText = false
+            return
+        }
+        hasClipboardText = try {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+            val desc = clipboard?.primaryClipDescription
+            clipboard != null && clipboard.hasPrimaryClip() && desc != null && (
+                desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+                    desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+                )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Reads plain text from system ClipboardManager without logging any text content.
+     * Strictly blocked when sensitive input (password / FLAG_SECURE) is active.
+     */
+    private fun readClipboardPlainText(): String? {
+        if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return null
+        return try {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            if (!clipboard.hasPrimaryClip()) return null
+            clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /**
      * Writes plain text to system ClipboardManager without logging any text content.
      * Strictly blocked when sensitive input (password / FLAG_SECURE) is active.
@@ -777,225 +903,6 @@ class TycInputMethodService :
             true
         } catch (_: Throwable) {
             false
-        }
-    }
-
-    private fun handleDuplicateNavigationSteps(steps: Int) {
-        if (steps == 0) return
-        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
-        if (sensitiveNow) return
-
-        // Extend selection from current anchor when SEL mode is active OR Shift + ←/→ is held/toggled.
-        if (selectionModeActive || shifted) {
-            extendSelectionBySteps(steps)
-        } else {
-            scrubCursorBySteps(steps)
-        }
-    }
-
-    private fun extendSelectionBySteps(steps: Int) {
-        if (steps == 0) return
-        val settings = ImeSettingsStore.settings.value
-        val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
-        if (sensitiveNow) return
-
-        val batchGen = revisionCoordinator.fieldGeneration
-        val batchRev = revisionCoordinator.nextRevision(DuplicateSyncSource.LOCAL_SCRUB)
-        scrubEchoGuard.onBatchEnqueued()
-        inputConnectionQueue.enqueue { ic ->
-            try {
-                if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
-                if (!revisionCoordinator.canApply(batchGen, batchRev)) return@enqueue
-
-                ic.finishComposingText()
-                val rawIc = currentInputConnection
-                val updated = if (rawIc != null && trackedSelStart >= 0 && trackedSelEnd >= 0) {
-                    val anchor = if (selectionModeActive) {
-                        selectionAnchor ?: trackedSelStart
-                    } else {
-                        trackedSelStart
-                    }
-                    val activeEnd = trackedSelEnd
-                    if (selectionModeActive) {
-                        selectionAnchor = anchor
-                    }
-
-                    val expectedSelLen = kotlin.math.abs(activeEnd - anchor)
-                    val readCount = (kotlin.math.abs(steps) * 2 + expectedSelLen + 8).coerceAtLeast(16)
-                    val before = ic.getTextBeforeCursor(readCount, 0)
-                    val selected = ic.getSelectedText(0)
-                    val after = ic.getTextAfterCursor(readCount, 0)
-
-                    val range = FieldDuplicateSync.extendSelectionWithSurrounding(
-                        anchor = anchor,
-                        activeEnd = activeEnd,
-                        beforeMinSelection = before,
-                        selectedText = selected,
-                        afterMaxSelection = after,
-                        steps = steps,
-                    )
-                    if (range != null && rawIc.setSelection(range.start, range.end)) {
-                        trackedSelStart = range.start
-                        trackedSelEnd = range.end
-                        scrubEchoGuard.onSelectionDispatched(
-                            selStart = range.start,
-                            selEnd = range.end,
-                            nowMs = SystemClock.uptimeMillis(),
-                            revision = batchRev,
-                        )
-                        val locked = FieldDuplicateSync.updateCaretInLockedWindow(
-                            current = fieldDuplicateState,
-                            newSelStart = range.start,
-                            newSelEnd = range.end,
-                        )
-                        if (locked != null) {
-                            val synced = localEditBridge.syncLocalState(
-                                updatedState = locked,
-                                candidateGeneration = batchGen,
-                                candidateRevision = batchRev,
-                                source = DuplicateSyncSource.LOCAL_SCRUB,
-                                isSensitive = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive,
-                            )
-                            if (synced != null) {
-                                fieldDuplicateState = synced
-                            }
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-
-                if (!updated) {
-                    val dpadCode = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-                    val now = SystemClock.uptimeMillis()
-                    repeat(kotlin.math.abs(steps)) {
-                        rawIc?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, dpadCode, 0, KeyEvent.META_SHIFT_ON))
-                        rawIc?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, dpadCode, 0, KeyEvent.META_SHIFT_ON))
-                    }
-                    scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis(), revision = batchRev)
-                }
-            } finally {
-                scrubEchoGuard.onBatchCompleted()
-            }
-        }
-        if (!scrubEchoGuard.isScrubbing || fieldDuplicateState.text.isEmpty()) {
-            refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
-        }
-    }
-
-    private fun handleScrubStateChanged(active: Boolean) {
-        val sensitiveNow = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive
-        if (sensitiveNow) {
-            resetDuplicateSyncState()
-            return
-        }
-        scrubEchoGuard.setScrubbing(active)
-        if (!active) {
-            refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
-        }
-    }
-
-    /**
-     * Moves the target editor caret by [steps] signed UTF-16 code points through the existing
-     * [inputConnectionQueue] without modifying [InputConnectionQueue] itself.
-     * Uses UTF-16-safe `setSelection` via [CursorScrubMath] when selection offsets are known,
-     * falling back to `KEYCODE_DPAD_LEFT` / `KEYCODE_DPAD_RIGHT`, and guards against stale
-     * `onUpdateSelection` rollback echoes via [scrubEchoGuard].
-     */
-    private fun scrubCursorBySteps(steps: Int) {
-        if (steps == 0) return
-        val settings = ImeSettingsStore.settings.value
-        val sensitiveNow = isSensitiveInput || settings.hostFlagSecureActive
-        if (sensitiveNow) return
-        selectionAnchor = null
-
-        val batchGen = revisionCoordinator.fieldGeneration
-        val batchRev = revisionCoordinator.nextRevision(DuplicateSyncSource.LOCAL_SCRUB)
-        scrubEchoGuard.onBatchEnqueued()
-        inputConnectionQueue.enqueue { ic ->
-            try {
-                if (isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive) return@enqueue
-                if (!revisionCoordinator.canApply(batchGen, batchRev)) return@enqueue
-
-                ic.finishComposingText()
-                val rawIc = currentInputConnection
-                val movedBySelection = if (rawIc != null && trackedSelStart >= 0 && trackedSelEnd >= 0) {
-                    val readCount = (kotlin.math.abs(steps) * 2).coerceAtLeast(4)
-                    val target: Int? = if (steps > 0) {
-                        val after = ic.getTextAfterCursor(readCount, 0)
-                        if (after == null) {
-                            null
-                        } else {
-                            CursorScrubMath.advanceForward(
-                                selStart = trackedSelStart,
-                                selEnd = trackedSelEnd,
-                                textAfterCursor = after,
-                                steps = steps,
-                            )
-                        }
-                    } else {
-                        val before = ic.getTextBeforeCursor(readCount, 0)
-                        if (before == null) {
-                            null
-                        } else {
-                            CursorScrubMath.advanceBackward(
-                                selStart = trackedSelStart,
-                                selEnd = trackedSelEnd,
-                                textBeforeCursor = before,
-                                steps = -steps,
-                            )
-                        }
-                    }
-
-                    if (target != null && rawIc.setSelection(target, target)) {
-                        trackedSelStart = target
-                        trackedSelEnd = target
-                        scrubEchoGuard.onTargetDispatched(
-                            targetOffset = target,
-                            nowMs = SystemClock.uptimeMillis(),
-                            revision = batchRev,
-                        )
-                        val locked = FieldDuplicateSync.updateCaretInLockedWindow(
-                            current = fieldDuplicateState,
-                            newSelStart = target,
-                            newSelEnd = target,
-                        )
-                        if (locked != null) {
-                            val synced = localEditBridge.syncLocalState(
-                                updatedState = locked,
-                                candidateGeneration = batchGen,
-                                candidateRevision = batchRev,
-                                source = DuplicateSyncSource.LOCAL_SCRUB,
-                                isSensitive = isSensitiveInput || ImeSettingsStore.settings.value.hostFlagSecureActive,
-                            )
-                            if (synced != null) {
-                                fieldDuplicateState = synced
-                            }
-                        } else {
-                            refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-
-                if (!movedBySelection) {
-                    val dpadCode = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-                    repeat(kotlin.math.abs(steps)) {
-                        sendDownUpKeyEvents(dpadCode)
-                    }
-                    scrubEchoGuard.onFallbackDispatched(SystemClock.uptimeMillis(), revision = batchRev)
-                    refreshFieldPreviewBestEffort(source = DuplicateSyncSource.PREVIEW_REFRESH)
-                }
-            } finally {
-                scrubEchoGuard.onBatchCompleted()
-            }
         }
     }
 

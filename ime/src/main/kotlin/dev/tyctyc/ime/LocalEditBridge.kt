@@ -16,6 +16,12 @@ sealed interface LocalEditOp {
 
     /** Move caret / set selection in target document coordinates (UTF-16 offsets). */
     data class SetSelection(val documentStart: Int, val documentEnd: Int) : LocalEditOp
+
+    /** Select all text in the target field. */
+    data object SelectAll : LocalEditOp
+
+    /** Clear all text in the target field (only after explicit user confirmation). */
+    data object ClearAll : LocalEditOp
 }
 
 /**
@@ -312,6 +318,84 @@ class LocalEditBridge(
             revision = nextRev,
             documentSelStart = docOffset,
             documentSelEnd = docOffset,
+        )
+    }
+
+    /**
+     * Selects the entire local buffer (`0..text.length`) and emits [LocalEditOp.SelectAll].
+     * Returns `null` when [isSensitive] is true (clearing the buffer) or when text is empty.
+     */
+    fun applyLocalSelectAll(
+        isSensitive: Boolean = false,
+    ): LocalEditMutation? {
+        if (isSensitive) {
+            reset(isSensitive = true)
+            return null
+        }
+        isSensitiveDisabled = false
+        if (state.text.isEmpty()) return null
+
+        val nextRev = coordinator.nextRevision(DuplicateSyncSource.LOCAL_EDIT)
+        val nextState = state.copy(
+            selectionStart = 0,
+            selectionEnd = state.text.length,
+            hasComposing = false,
+            composingStart = -1,
+            composingEnd = -1,
+            revision = nextRev,
+            syncSource = DuplicateSyncSource.LOCAL_EDIT,
+        )
+        state = nextState
+
+        val docStart = toDocumentOffset(nextState.windowOrigin, 0)
+        val docEnd = toDocumentOffset(nextState.windowOrigin, nextState.text.length)
+        return LocalEditMutation(
+            state = nextState,
+            operation = LocalEditOp.SelectAll,
+            fieldGeneration = coordinator.fieldGeneration,
+            revision = nextRev,
+            documentSelStart = docStart,
+            documentSelEnd = docEnd,
+        )
+    }
+
+    /**
+     * Clears the entire local buffer and emits [LocalEditOp.ClearAll].
+     * Returns `null` when [isSensitive] is true (clearing the buffer), when [confirmed] is false,
+     * or when text is already empty.
+     */
+    fun applyLocalClear(
+        confirmed: Boolean,
+        isSensitive: Boolean = false,
+    ): LocalEditMutation? {
+        if (isSensitive) {
+            reset(isSensitive = true)
+            return null
+        }
+        isSensitiveDisabled = false
+        if (!confirmed || state.text.isEmpty()) return null
+
+        val nextRev = coordinator.nextRevision(DuplicateSyncSource.LOCAL_EDIT)
+        val nextState = state.copy(
+            text = "",
+            selectionStart = 0,
+            selectionEnd = 0,
+            hasComposing = false,
+            composingStart = -1,
+            composingEnd = -1,
+            windowOrigin = 0,
+            revision = nextRev,
+            syncSource = DuplicateSyncSource.LOCAL_EDIT,
+        )
+        state = nextState
+
+        return LocalEditMutation(
+            state = nextState,
+            operation = LocalEditOp.ClearAll,
+            fieldGeneration = coordinator.fieldGeneration,
+            revision = nextRev,
+            documentSelStart = 0,
+            documentSelEnd = 0,
         )
     }
 

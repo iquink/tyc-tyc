@@ -511,4 +511,39 @@ class LocalEditBridgeTest {
             }
         }
     }
+
+    @Test
+    fun `applyLocalSelectAll and applyLocalClear enforce confirmation and sensitive cutoff`() {
+        val coordinator = DuplicateRevisionCoordinator()
+        val bridge = LocalEditBridge(coordinator)
+
+        // Empty buffer -> both SelectAll and Clear return null
+        assertNull(bridge.applyLocalSelectAll(isSensitive = false))
+        assertNull(bridge.applyLocalClear(confirmed = true, isSensitive = false))
+
+        bridge.applyLocalCommit("Текст 🚀")
+        val selAll = bridge.applyLocalSelectAll(isSensitive = false)
+        assertNotNull(selAll)
+        assertEquals(0, selAll!!.state.selectionStart)
+        assertEquals(bridge.text.length, selAll.state.selectionEnd)
+        assertEquals(LocalEditOp.SelectAll, selAll.operation)
+        assertEquals(DuplicateSyncSource.LOCAL_EDIT, selAll.state.syncSource)
+
+        // Unconfirmed clear is rejected
+        assertNull(bridge.applyLocalClear(confirmed = false, isSensitive = false))
+        assertEquals("Текст 🚀", bridge.text)
+
+        // Confirmed clear wipes buffer cleanly
+        val cleared = bridge.applyLocalClear(confirmed = true, isSensitive = false)
+        assertNotNull(cleared)
+        assertEquals("", cleared!!.state.text)
+        assertEquals(0, cleared.state.caretIndex)
+        assertEquals(LocalEditOp.ClearAll, cleared.operation)
+
+        // Sensitive SelectAll/Clear always reset and return null
+        bridge.applyLocalCommit("secret")
+        assertNull(bridge.applyLocalSelectAll(isSensitive = true))
+        assertEquals("", bridge.text)
+        assertTrue(bridge.isSensitiveDisabled)
+    }
 }

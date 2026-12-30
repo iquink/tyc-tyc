@@ -1,6 +1,7 @@
 package dev.tyctyc.app
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
@@ -52,7 +53,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tyctyc.hardware.HardwareProfile
 import dev.tyctyc.hardware.HardwareProfileLoader
-import dev.tyctyc.ime.CursorScrubMath
 import dev.tyctyc.ime.DuplicateRevisionCoordinator
 import dev.tyctyc.ime.DuplicateSyncSource
 import dev.tyctyc.ime.DuplicateTextMode
@@ -91,7 +91,7 @@ fun SandboxScreen(
     var simulateLandscape by remember { mutableStateOf(true) }
     var simShifted by remember { mutableStateOf(false) }
     var simSymbols by remember { mutableStateOf(false) }
-    var simSelectionMode by remember { mutableStateOf(false) }
+    var simHasClipboardText by remember { mutableStateOf(false) }
     var simSelectionActionStatus by remember { mutableStateOf<String?>(null) }
     val simRevisionCoordinator = remember { DuplicateRevisionCoordinator() }
     var simSyncRevision by remember { mutableStateOf(0L) }
@@ -114,9 +114,29 @@ fun SandboxScreen(
 
     val sensitiveNow = passwordFocused || settings.hostFlagSecureActive
 
+    fun refreshSimClipboardState() {
+        if (sensitiveNow) {
+            simHasClipboardText = false
+            return
+        }
+        simHasClipboardText = try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val desc = cm?.primaryClipDescription
+            cm != null && cm.hasPrimaryClip() && desc != null && (
+                desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+                    desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+                )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     LaunchedEffect(sensitiveNow) {
         if (sensitiveNow) {
+            simHasClipboardText = false
             markSimSync(DuplicateSyncSource.RESET)
+        } else {
+            refreshSimClipboardState()
         }
     }
 
@@ -190,7 +210,6 @@ fun SandboxScreen(
                                 "🚀🧪 проверка UTF-16 суррогатных пар и прокрутки каретки в дубликате поля — 1234567890."
                             passwordFocused = false
                             onPasswordFocusChanged(false)
-                            simSelectionMode = false
                             normalField = TextFieldValue(sample, TextRange(sample.length))
                             markSimSync(DuplicateSyncSource.PREVIEW_REFRESH)
                         },
@@ -205,7 +224,6 @@ fun SandboxScreen(
                             val end = sample.indexOf("проверка") + "проверка".length
                             passwordFocused = false
                             onPasswordFocusChanged(false)
-                            simSelectionMode = true
                             normalField = TextFieldValue(sample, TextRange(start, end))
                             markSimSync(DuplicateSyncSource.PREVIEW_REFRESH)
                         },
@@ -225,7 +243,6 @@ fun SandboxScreen(
                         }
                         passwordFocused = false
                         onPasswordFocusChanged(false)
-                        simSelectionMode = false
                         val midCaret = FieldDuplicateSync.alignToUtf16Boundary(longSample, longSample.length / 2)
                         normalField = TextFieldValue(longSample, TextRange(midCaret))
                         markSimSync(DuplicateSyncSource.PREVIEW_REFRESH)
@@ -567,26 +584,16 @@ fun SandboxScreen(
                         }
                     }
 
-                    fun moveNormalCaretBySteps(steps: Int) {
-                        if (sensitiveNow || steps == 0) return
-                        if (simSelectionMode || simShifted) {
-                            val range = FieldDuplicateSync.extendSelectionInText(
-                                text = normalField.text,
-                                anchor = normalField.selection.start,
-                                activeEnd = normalField.selection.end,
-                                steps = steps,
-                            )
-                            normalField = normalField.copy(selection = TextRange(range.start, range.end))
-                        } else {
-                            val target = CursorScrubMath.computeTargetOffset(
-                                text = normalField.text,
-                                selectionStart = normalField.selection.start,
-                                selectionEnd = normalField.selection.end,
-                                steps = steps,
-                            )
-                            normalField = normalField.copy(selection = TextRange(target))
+                    fun readSimClipboard(): String? {
+                        if (sensitiveNow) return null
+                        return try {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                ?: return null
+                            if (!cm.hasPrimaryClip()) return null
+                            cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                        } catch (_: Throwable) {
+                            null
                         }
-                        markSimSync(DuplicateSyncSource.LOCAL_SCRUB)
                     }
 
                     fun writeSimClipboard(text: String): Boolean {
@@ -595,6 +602,7 @@ fun SandboxScreen(
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 ?: return false
                             cm.setPrimaryClip(ClipData.newPlainText("tyc-tyc-sandbox", text))
+                            simHasClipboardText = true
                             true
                         } catch (_: Throwable) {
                             false
@@ -608,7 +616,6 @@ fun SandboxScreen(
                             selectionEnd = normalField.selection.end,
                         )
                         normalField = TextFieldValue(updatedText, TextRange(newCaret))
-                        simSelectionMode = false
                     }
 
                     KeyboardView(
@@ -621,16 +628,13 @@ fun SandboxScreen(
                         isSensitiveInput = sensitiveNow,
                         fieldPreviewText = simDuplicateState.text,
                         fieldDuplicateState = simDuplicateState,
-                        selectionModeActive = !sensitiveNow && simSelectionMode,
                         directDuplicateEditEnabled = !sensitiveNow && settings.enableDirectDuplicateEdit,
+                        hasClipboardText = !sensitiveNow && simHasClipboardText,
                         splitLayoutConfig = settings.splitLayoutConfig,
                         duplicateFontSizeSp = settings.duplicateFontSizeSp,
                         duplicateTextMode = settings.duplicateTextMode,
                         duplicateVisibleCharsLimit = settings.duplicateVisibleCharsLimit,
                         touchFeel = TouchFeelConfig.DEFAULT,
-                        onMoveCursorLeft = { moveNormalCaretBySteps(-1) },
-                        onMoveCursorRight = { moveNormalCaretBySteps(1) },
-                        onScrubCursorSteps = { steps -> moveNormalCaretBySteps(steps) },
                         onTapDuplicateOffset = { localOffset ->
                             if (!sensitiveNow && settings.enableDirectDuplicateEdit) {
                                 val docOffset = if (simDuplicateState.windowOrigin >= 0) {
@@ -643,14 +647,34 @@ fun SandboxScreen(
                                     offset = docOffset,
                                     preferForward = false,
                                 )
-                                simSelectionMode = false
                                 normalField = normalField.copy(selection = TextRange(aligned))
                                 markSimSync(DuplicateSyncSource.LOCAL_EDIT)
                             }
                         },
-                        onToggleSelectionMode = {
-                            if (!sensitiveNow) {
-                                simSelectionMode = !simSelectionMode
+                        onSelectAll = {
+                            val ok = SelectionActionHelper.performSelectAll(
+                                state = simDuplicateState,
+                                isSensitive = sensitiveNow,
+                                selectAll = {
+                                    normalField = normalField.copy(selection = TextRange(0, normalField.text.length))
+                                    markSimSync(DuplicateSyncSource.LOCAL_EDIT)
+                                },
+                            )
+                            if (ok) {
+                                simSelectionActionStatus = "SELECT ALL: выделено ${normalField.text.length} UTF-16"
+                            }
+                        },
+                        onPasteClipboard = {
+                            val ok = SelectionActionHelper.performPaste(
+                                isSensitive = sensitiveNow,
+                                readClipboardText = ::readSimClipboard,
+                                commitText = { clip ->
+                                    insertIntoNormalField(clip)
+                                    simSelectionActionStatus = "PASTE: вставлено ${clip.length} UTF-16"
+                                },
+                            )
+                            if (!ok) {
+                                refreshSimClipboardState()
                             }
                         },
                         onCopySelection = {
@@ -676,23 +700,23 @@ fun SandboxScreen(
                                 simSelectionActionStatus = "CUT: вырезано $cutCount code points"
                             }
                         },
-                        onDeleteSelection = {
-                            val delCount = simDuplicateState.selectedCodePointCount
-                            val hasRange = normalField.selection.start != normalField.selection.end
-                            val ok = SelectionActionHelper.performDelete(
+                        onClearAll = {
+                            val ok = SelectionActionHelper.performClear(
                                 state = simDuplicateState,
-                                hasTrackedSelectionRange = hasRange,
                                 isSensitive = sensitiveNow,
-                                deleteSelection = ::deleteSimSelectionRange,
+                                confirmed = true,
+                                clearAll = {
+                                    normalField = TextFieldValue("", TextRange(0))
+                                    markSimSync(DuplicateSyncSource.LOCAL_EDIT)
+                                },
                             )
                             if (ok) {
-                                simSelectionActionStatus = "DEL: удалено $delCount code points"
+                                simSelectionActionStatus = "CLEAR: поле очищено"
                             }
                         },
                         onKeyAction = { action ->
                             when (action) {
                                 is KeyAction.Character -> {
-                                    simSelectionMode = false
                                     val out = action.output(simShifted)
                                     if (passwordFocused) passwordText += out else insertIntoNormalField(out)
                                     if (simShifted && !simSymbols) simShifted = false
@@ -700,7 +724,6 @@ fun SandboxScreen(
 
                                 KeyAction.Shift -> simShifted = !simShifted
                                 KeyAction.Backspace -> {
-                                    simSelectionMode = false
                                     if (passwordFocused) {
                                         val del = Utf16TextUtils.backwardDeleteCodeUnits(passwordText)
                                         if (passwordText.isNotEmpty()) {
@@ -712,17 +735,14 @@ fun SandboxScreen(
                                 }
 
                                 KeyAction.Enter -> {
-                                    simSelectionMode = false
                                     if (!passwordFocused) insertIntoNormalField("\n")
                                 }
 
                                 KeyAction.Space -> {
-                                    simSelectionMode = false
                                     if (passwordFocused) passwordText += " " else insertIntoNormalField(" ")
                                 }
 
                                 KeyAction.SwitchLayout -> {
-                                    simSelectionMode = false
                                     ImeSettingsStore.update { it.copy(activeLayout = it.activeLayout.next()) }
                                     simShifted = false
                                 }
